@@ -32,7 +32,9 @@ _CHANNEL_IDENTITY_KEYS = (
     "participant_id",
     "display_name",
 )
-_CHANNEL_KINDS = ("gmeet", "jitsi", "livekit")
+#: Keep in step with the bot's CHANNEL_KINDS (services/bot/src/recording.ts): a kind missing
+#: from EITHER list is dropped silently and surfaces only as ChannelIdentityMissing at export.
+_CHANNEL_KINDS = ("gmeet", "jitsi", "livekit", "zoom_rtms")
 _CHANNEL_TEXT_LIMIT = 200
 #: A per-channel media type (`ch0`, `ch12`): one remote participant's own recorder.
 CHANNEL_MEDIA = re.compile(r"ch\d+")

@@ -465,6 +465,7 @@ async def request_bot(
     webhook_events: Optional[dict] = None,
     claim_meeting_id: Optional[int] = None,
     claim_due: Optional[Any] = None,
+    extra_env: Optional[dict[str, str]] = None,
 ) -> dict:
     """Run the spawn flow and return a MeetingResponse-shaped dict.
 
@@ -476,6 +477,11 @@ async def request_bot(
     per-user cap — the spawn is rejected if the user already has that many ACTIVE bots. A cap
     ``<= 0`` means the quota is DEPLETED (every spawn rejected) — 0 is never "unlimited"; ``None``
     means no cap was provided, so no pre-check.
+
+    ``extra_env`` rides straight onto the workload's environment, beside ``VEXA_BOT_CONFIG``. It
+    carries what a capture path needs that ``invocation.v1`` has no field for — today the Zoom RTMS
+    session (meeting uuid, stream id, media endpoint), which Zoom mints per meeting and which the
+    sealed contract would otherwise have to grow a member for.
 
     ``claim_meeting_id`` (§1.5): spawn on exactly that ``scheduled`` row (the scheduler and the
     intake instant join pass it); without it the planned row the R1 ``join_now`` rule picks is
@@ -942,6 +948,7 @@ async def request_bot(
             callback_url=tokened_callback_url(
                 f"{meeting_api_url}/runtime/callback", workload_id, internal_secret or ""
             ),
+            extra_env=extra_env,
         )
     except MeetingStopped:
         raise

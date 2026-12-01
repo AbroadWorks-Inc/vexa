@@ -266,6 +266,40 @@ def build_router(
     the service already has (``service._bot_name_from_context``)."""
     router = APIRouter()
 
+#: The Zoom RTMS session, as the `meeting.rtms_started` webhook delivers it. These are minted by
+#: Zoom per meeting and expire with it, so they travel on the workload's environment rather than in
+#: `invocation.v1`, whose sealed shape would otherwise need a member per capture path.
+_RTMS_FIELDS = {
+    "rtms_meeting_uuid": "ZOOM_RTMS_MEETING_UUID",
+    "rtms_stream_id": "ZOOM_RTMS_STREAM_ID",
+    "rtms_server_url": "ZOOM_RTMS_SERVER_URL",
+}
+
+
+def _rtms_env(body: dict, platform: str) -> Optional[dict[str, str]]:
+    """The RTMS environment for this spawn, or None for every other bot.
+
+    ALL THREE OR NOTHING, and zoom only. A partial set would spawn a bot that dials Zoom and fails
+    unreadably; on another platform the fields are meaningless and are refused rather than ignored,
+    because a silently-dropped capture instruction is how a meeting goes unrecorded with no error.
+    """
+    present = {k: str(body[k]).strip() for k in _RTMS_FIELDS if isinstance(body.get(k), str) and str(body[k]).strip()}
+    if not present:
+        return None
+    if platform != "zoom":
+        raise HTTPException(
+            status_code=422,
+            detail=f"{sorted(present)} are Zoom RTMS fields and platform is '{platform}'",
+        )
+    missing = sorted(set(_RTMS_FIELDS) - set(present))
+    if missing:
+        raise HTTPException(
+            status_code=422,
+            detail=f"incomplete Zoom RTMS session: {missing} missing — send all of {sorted(_RTMS_FIELDS)} or none",
+        )
+    return {_RTMS_FIELDS[k]: v for k, v in present.items()}
+
+
     @router.post("/bots", status_code=201)
     async def create_bot(
         request: Request,
@@ -489,6 +523,7 @@ def build_router(
                 continue_meeting=bool(body.get("continue_meeting", False)),
                 max_concurrent=max_concurrent,
                 webhook_url=x_user_webhook_url,
+                extra_env=_rtms_env(body, platform),
                 webhook_secret=x_user_webhook_secret,
                 webhook_events=webhook_events,
             )
