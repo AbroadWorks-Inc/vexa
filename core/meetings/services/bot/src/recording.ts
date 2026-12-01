@@ -102,6 +102,12 @@ function textField(value: unknown): string | undefined {
   return Array.from(trimmed).slice(0, IDENTITY_TEXT_LIMIT).join('');
 }
 
+/**
+ * The capture paths whose `channel_kind` the exporter accepts. One place, so adding a path is one
+ * edit here and one in meeting-api's `_CHANNEL_KINDS` — not a condition to be re-found later.
+ */
+const CHANNEL_KINDS = new Set(['gmeet', 'jitsi', 'livekit', 'zoom_rtms']);
+
 /** media_type chN and the channel's identity so far, on every channel chunk. */
 function channelExtra(channel: number, identity: ChannelChunkIdentity | undefined): ChunkUploadExtra {
   const extra: ChunkUploadExtra = { mediaType: `ch${channel}` };
@@ -109,7 +115,10 @@ function channelExtra(channel: number, identity: ChannelChunkIdentity | undefine
   const metadata: Record<string, string | number> = {};
   const start = identity.recorder_start_epoch_ms;
   if (typeof start === 'number' && Number.isInteger(start) && start > 0) metadata.recorder_start_epoch_ms = start;
-  if (identity.channel_kind === 'gmeet' || identity.channel_kind === 'jitsi' || identity.channel_kind === 'livekit') metadata.channel_kind = identity.channel_kind;
+  // An allow-list, not a passthrough — but a kind missing from it is dropped SILENTLY, and the
+  // failure surfaces much later in the exporter (job.py:406, ChannelIdentityMissing). Keep this in
+  // step with `_CHANNEL_KINDS` (meeting-api recordings/jsonb.py) whenever a capture path is added.
+  if (CHANNEL_KINDS.has(identity.channel_kind as string)) metadata.channel_kind = identity.channel_kind as string;
   const streamId = textField(identity.stream_id);
   if (streamId) metadata.stream_id = streamId;
   const participantId = textField(identity.participant_id);

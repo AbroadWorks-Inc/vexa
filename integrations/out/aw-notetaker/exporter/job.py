@@ -403,7 +403,7 @@ def _channel_identity(channel: int, metadata: object) -> Mapping[str, Any]:
     the meeting without channels.
     """
     meta = metadata if isinstance(metadata, Mapping) else {}
-    if meta.get("channel_kind") not in ("gmeet", "jitsi", "livekit") or (
+    if meta.get("channel_kind") not in ("gmeet", "jitsi", "livekit", "zoom_rtms") or (
         type(meta.get("recorder_start_epoch_ms")) is not int
     ):
         raise ChannelIdentityMissing(

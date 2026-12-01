@@ -211,6 +211,34 @@ async function main(): Promise<void> {
     check('channel: a second close adds no further final', seen.filter((s) => s.isFinal).length === 2, String(seen.filter((s) => s.isFinal).length));
   }
 
+  // ── 8b) every capture path's channel_kind survives to the upload ──
+  // `channelExtra` copies `channel_kind` only for kinds it recognises and DROPS the rest in
+  // silence. A dropped kind does not fail here — it fails much later, in the exporter
+  // (`job.py:406` → ChannelIdentityMissing), blaming the data rather than the line that lost it.
+  {
+    const kinds = ['gmeet', 'jitsi', 'livekit', 'zoom_rtms'];
+    const seen: { extra?: { metadata?: Record<string, string | number> } }[] = [];
+    const upload: ChunkUploader = (_seq, _isFinal, _format, _bytes, extra) => { seen.push({ extra }); };
+    const sink = createBotRecordingSink({ inv: inv(), uploadChunk: upload });
+    kinds.forEach((kind, i) => sink.channelChunk(i, 0, false, 'webm', new Uint8Array([1]), {
+      recorder_start_epoch_ms: 1_700_000_000_000, channel_kind: kind, display_name: 'Ann',
+    }));
+    await flush();
+    for (const [i, kind] of kinds.entries()) {
+      check(`channel: channel_kind '${kind}' reaches the upload metadata`,
+        seen[i]?.extra?.metadata?.channel_kind === kind, JSON.stringify(seen[i]?.extra?.metadata));
+    }
+    check('channel: an UNKNOWN kind is still dropped — the guard is a list, not a passthrough',
+      (() => {
+        const got: { extra?: { metadata?: Record<string, string | number> } }[] = [];
+        const s2 = createBotRecordingSink({ inv: inv(), uploadChunk: (_q, _f, _fm, _b, extra) => { got.push({ extra }); } });
+        s2.channelChunk(9, 0, false, 'webm', new Uint8Array([1]), {
+          recorder_start_epoch_ms: 1_700_000_000_000, channel_kind: 'made_up', display_name: 'Ann',
+        });
+        return got.length === 0 || got[0]?.extra?.metadata?.channel_kind === undefined;
+      })());
+  }
+
   // ── 9) a bool clock is not identity; an over-long name is sent cut to 200 code points ──
   {
     const seen: { seq: number; extra?: { metadata?: Record<string, string | number> } }[] = [];
