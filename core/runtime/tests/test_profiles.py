@@ -70,6 +70,39 @@ def test_meeting_bot_forwards_speaker_stream_tuning(monkeypatch):
     }
 
 
+def test_meeting_bot_forwards_zoom_rtms_credentials(monkeypatch):
+    """Zoom RTMS signs its handshake with the Marketplace app's App Credentials.
+
+    The runtime holds them (deployment-runtime.yaml secretKeyRefs) and hands them to each bot pod
+    the same way the speaker tuning travels — so rotating them is a Secret change and a runtime
+    restart, never a bot image build.
+    """
+    for key in ("BOT_ALONE_SILENCE_WINDOW_MS", "BOT_SPEAKER_MIN_AUDIO_SEC",
+                "BOT_SPEAKER_SUBMIT_INTERVAL_SEC", "BOT_SPEAKER_CONFIRM_THRESHOLD",
+                "BOT_SPEAKER_MAX_BUFFER_SEC", "BOT_SPEAKER_IDLE_TIMEOUT_SEC",
+                "BOT_IGNORED_PARTICIPANTS"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("ZOOM_CLIENT_ID", "cid-123")
+    monkeypatch.setenv("ZOOM_CLIENT_SECRET", "shh")
+    assert default_registry().get("meeting-bot").base_env == {
+        "ZOOM_CLIENT_ID": "cid-123",
+        "ZOOM_CLIENT_SECRET": "shh",
+    }
+
+
+def test_zoom_rtms_credentials_are_absent_when_unset(monkeypatch):
+    """A deployment that records no Zoom meetings needs neither, and an EMPTY value is not a
+    credential — an empty secret would otherwise reach the pod and fail at the handshake with a
+    signature mismatch rather than a missing-config error."""
+    for key in ("BOT_ALONE_SILENCE_WINDOW_MS", "BOT_SPEAKER_MIN_AUDIO_SEC",
+                "BOT_SPEAKER_SUBMIT_INTERVAL_SEC", "BOT_SPEAKER_CONFIRM_THRESHOLD",
+                "BOT_SPEAKER_MAX_BUFFER_SEC", "BOT_SPEAKER_IDLE_TIMEOUT_SEC",
+                "BOT_IGNORED_PARTICIPANTS", "ZOOM_CLIENT_ID"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("ZOOM_CLIENT_SECRET", "   ")
+    assert default_registry().get("meeting-bot").base_env == {}
+
+
 def test_meeting_bot_forwards_ignored_participants(monkeypatch):
     # Other notetaker bots' name fragments reach every bot pod, so the list changes with a Helm
     # value and a runtime restart, never a bot image build.

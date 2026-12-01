@@ -81,6 +81,21 @@ spec:
                 secretKeyRef:
                   name: {{ include "vexa.adminTokenSecretName" . }}
                   key: INTERNAL_API_SECRET
+            # Zoom RTMS signs its handshake with the Marketplace app's App Credentials. The
+            # runtime holds them and the profile hands them to each capture pod (profiles.py);
+            # optional, so a deployment that records no Zoom meetings needs neither.
+            - name: ZOOM_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vexa.adminTokenSecretName" . }}
+                  key: ZOOM_CLIENT_ID
+                  optional: true
+            - name: ZOOM_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vexa.adminTokenSecretName" . }}
+                  key: ZOOM_CLIENT_SECRET
+                  optional: true
             - name: ANTHROPIC_API_KEY
               valueFrom:
                 secretKeyRef:
