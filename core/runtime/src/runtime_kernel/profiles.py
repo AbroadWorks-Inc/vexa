@@ -143,6 +143,14 @@ def default_registry() -> ProfileRegistry:
             "BOT_SPEAKER_MAX_BUFFER_SEC",
             "BOT_SPEAKER_IDLE_TIMEOUT_SEC",
             "BOT_IGNORED_PARTICIPANTS",
+            # Zoom RTMS signs its handshake with the Marketplace app's App Credentials
+            # (HMAC-SHA256 over "<client_id>,<meeting_uuid>,<rtms_stream_id>"). They reach the
+            # runtime from `aw-bots-secrets` and ride down to each bot pod here, so rotating them
+            # is a Secret change plus a runtime restart — never a bot image build. The `.strip()`
+            # below matters: a BLANK credential would reach Zoom and fail as a signature
+            # mismatch, which reads like a code bug rather than missing configuration.
+            "ZOOM_CLIENT_ID",
+            "ZOOM_CLIENT_SECRET",
         )
         if os.environ.get(key, "").strip()
     }
