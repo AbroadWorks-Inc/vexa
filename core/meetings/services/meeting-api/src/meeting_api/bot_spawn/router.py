@@ -249,23 +249,6 @@ def _passcode_from_url(meeting_url: str) -> Optional[str]:
     return None
 
 
-def build_router(
-    repo: MeetingRepo,
-    runtime: RuntimeClient,
-    authority=None,
-) -> APIRouter:
-    """The bot-spawn routes over the injected ``MeetingRepo`` + ``RuntimeClient`` + authority ports.
-
-    NO ``fetch_bot_context`` HERE, on purpose. The person's default bot name is still resolved by
-    the domain that owns the bot, on every path a bot is spawned (founder ruling, 2026-09-02 — no
-    fourth store) — but ``request_bot`` ALREADY fetches that person's whole spawn context, on this
-    same request, to resolve the transcription backend and the capture-signal decision. A
-    router-level fetcher made `POST /bots` ask identity for the same body TWICE, with two different
-    timeouts (10s here, 5s there), for one string: up to +15s on a path a person is waiting on,
-    while each fetcher's comment claimed to be the only one. The name now comes out of the context
-    the service already has (``service._bot_name_from_context``)."""
-    router = APIRouter()
-
 #: The Zoom RTMS session, as the `meeting.rtms_started` webhook delivers it. These are minted by
 #: Zoom per meeting and expire with it, so they travel on the workload's environment rather than in
 #: `invocation.v1`, whose sealed shape would otherwise need a member per capture path.
@@ -299,6 +282,23 @@ def _rtms_env(body: dict, platform: str) -> Optional[dict[str, str]]:
         )
     return {_RTMS_FIELDS[k]: v for k, v in present.items()}
 
+
+def build_router(
+    repo: MeetingRepo,
+    runtime: RuntimeClient,
+    authority=None,
+) -> APIRouter:
+    """The bot-spawn routes over the injected ``MeetingRepo`` + ``RuntimeClient`` + authority ports.
+
+    NO ``fetch_bot_context`` HERE, on purpose. The person's default bot name is still resolved by
+    the domain that owns the bot, on every path a bot is spawned (founder ruling, 2026-09-02 — no
+    fourth store) — but ``request_bot`` ALREADY fetches that person's whole spawn context, on this
+    same request, to resolve the transcription backend and the capture-signal decision. A
+    router-level fetcher made `POST /bots` ask identity for the same body TWICE, with two different
+    timeouts (10s here, 5s there), for one string: up to +15s on a path a person is waiting on,
+    while each fetcher's comment claimed to be the only one. The name now comes out of the context
+    the service already has (``service._bot_name_from_context``)."""
+    router = APIRouter()
 
     @router.post("/bots", status_code=201)
     async def create_bot(
