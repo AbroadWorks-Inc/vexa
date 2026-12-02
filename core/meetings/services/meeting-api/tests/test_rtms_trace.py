@@ -12,8 +12,6 @@ its password). The redaction here is a backstop, not permission: call sites pass
 
 from __future__ import annotations
 
-import logging
-
 from meeting_api.rtms_trace import MARKER, enabled, safe, trace
 
 
@@ -55,35 +53,56 @@ def test_an_unset_credential_says_so_rather_than_claiming_zero_length():
     assert safe("client_secret", None) == "client_secret=<unset>"
 
 
-def test_no_secret_VALUE_survives_a_traced_line(monkeypatch, caplog):
+def test_no_secret_VALUE_survives_a_traced_line(monkeypatch, capsys):
     """The property that matters, asserted on the rendered line rather than on `safe`."""
     monkeypatch.setenv("RTMS_TRACE", "1")
-    with caplog.at_level(logging.INFO, logger="rtms.trace"):
-        trace("handshake", platform="zoom", client_secret="SUPERSECRETVALUE")
-    line = caplog.text
+    trace("handshake", platform="zoom", client_secret="SUPERSECRETVALUE")
+    line = capsys.readouterr().out
     assert "SUPERSECRETVALUE" not in line
     assert "client_secret=<16 chars>" in line
     assert "platform=zoom" in line
 
 
-def test_nothing_is_logged_while_the_flag_is_off(monkeypatch, caplog):
+def test_nothing_is_logged_while_the_flag_is_off(monkeypatch, capsys):
     monkeypatch.delenv("RTMS_TRACE", raising=False)
-    with caplog.at_level(logging.INFO, logger="rtms.trace"):
-        trace("handshake", platform="zoom")
-    assert caplog.text == ""
+    trace("handshake", platform="zoom")
+    assert capsys.readouterr().out == ""
 
 
-def test_every_line_carries_the_removal_marker(monkeypatch, caplog):
+def test_every_line_carries_the_removal_marker(monkeypatch, capsys):
     """The marker is how this logging is found and deleted later, whatever lines have moved to."""
     monkeypatch.setenv("RTMS_TRACE", "1")
-    with caplog.at_level(logging.INFO, logger="rtms.trace"):
-        trace("webhook.received")
-    assert MARKER in caplog.text
-    assert "webhook.received" in caplog.text
+    trace("webhook.received")
+    out = capsys.readouterr().out
+    assert MARKER in out
+    assert "webhook.received" in out
 
 
-def test_an_event_with_no_fields_has_no_trailing_space(monkeypatch, caplog):
+def test_an_event_with_no_fields_has_no_trailing_space(monkeypatch, capsys):
     monkeypatch.setenv("RTMS_TRACE", "1")
-    with caplog.at_level(logging.INFO, logger="rtms.trace"):
-        trace("spawn.requested")
-    assert caplog.records[0].getMessage() == f"{MARKER} spawn.requested"
+    trace("spawn.requested")
+    assert capsys.readouterr().out == f"{MARKER} spawn.requested\n"
+
+
+def test_it_reaches_STDOUT__not_a_logger_nothing_listens_to(monkeypatch, capsys):
+    """THE BUG THIS FILE MISSED, and the reason every assertion above now reads stdout.
+
+    meeting-api configures NO logging: no basicConfig, no addHandler, no dictConfig. Its own
+    structured lines are `print(..., file=sys.stdout)` (obs.py). So a custom logger has no handler,
+    Python falls back to `logging.lastResort`, and that only emits at WARNING AND ABOVE — an
+    INFO record is discarded in silence.
+
+    The first version of this trace used `logging.getLogger("rtms.trace").info(...)`. Every test
+    here passed, because `caplog` attaches its own handler and captures a record whether or not
+    anything would ever print it. In production ten trace points emitted NOTHING, and the proof
+    was visible in the pod's own log: `config_preflight` logs a WARNING and an INFO from one
+    logger, lines apart — the WARNING appeared, the INFO did not.
+
+    So this asserts the only thing that matters: the bytes land on stdout, where the container
+    collects them.
+    """
+    monkeypatch.setenv("RTMS_TRACE", "1")
+    trace("media.connected", platform="zoom", channels=3)
+    captured = capsys.readouterr()
+    assert captured.out == f"{MARKER} media.connected platform=zoom channels=3\n"
+    assert captured.err == "", "stderr would be collected separately and read as an error"
