@@ -12,11 +12,9 @@ the value. This is a backstop, not permission — call sites still pass names an
 
 from __future__ import annotations
 
-import logging
 import os
+import sys
 from typing import Any
-
-log = logging.getLogger("rtms.trace")
 
 #: The marker every traced line carries. Grep for this to find or remove the trace.
 MARKER = "[RTMSTRACE]"
@@ -43,8 +41,20 @@ def safe(name: str, value: Any) -> str:
 
 
 def trace(event: str, **fields: Any) -> None:
-    """Record one step of the RTMS path. A no-op unless ``RTMS_TRACE`` is on."""
+    """Record one step of the RTMS path. A no-op unless ``RTMS_TRACE`` is on.
+
+    PRINTS, rather than going through ``logging``. meeting-api configures no logging at all — no
+    ``basicConfig``, no handler, no ``dictConfig`` — and its own structured lines are
+    ``print(..., file=sys.stdout)`` (``obs.py``). A custom logger therefore has no handler, Python
+    falls back to ``logging.lastResort``, and that emits only at WARNING and above: an INFO record
+    is discarded in silence. The first version of this did exactly that, and every trace point in
+    production emitted nothing while its tests stayed green, because ``caplog`` attaches its own
+    handler and captures records nothing would ever print.
+
+    stdout, not stderr: the container collects them together, but stderr reads as a fault.
+    ``flush`` because the pod may be killed between a meeting ending and the buffer draining.
+    """
     if not enabled():
         return
     body = " ".join(safe(k, v) for k, v in fields.items())
-    log.info("%s %s%s", MARKER, event, f" {body}" if body else "")
+    print(f"{MARKER} {event}{f' {body}' if body else ''}", file=sys.stdout, flush=True)
