@@ -192,6 +192,7 @@ def make_settings(
     lead_s: int = 300,
     max_active_entries: int = 100_000,
     blocked_hosts: frozenset[str] = frozenset({"meet.abroadworks.com"}),
+    browser_bot_disabled: frozenset[str] = frozenset(),
     send_max_attempts: int = 3,
     send_retry_backoff_s: int = 60,
     conflict_retries: int = 3,
@@ -201,6 +202,7 @@ def make_settings(
         join_now_adopt_ahead_s=3600,
         lead_s=lead_s,
         blocked_hosts=blocked_hosts,
+        browser_bot_disabled=browser_bot_disabled,
         max_active_entries=max_active_entries,
         send_max_attempts=send_max_attempts,
         send_retry_backoff_s=send_retry_backoff_s,
@@ -214,6 +216,7 @@ def make_harness(
     lead_s: int = 300,
     max_active_entries: int = 100_000,
     blocked_hosts: frozenset[str] = frozenset({"meet.abroadworks.com"}),
+    browser_bot_disabled: frozenset[str] = frozenset(),
     spawn_failure: Optional[SpawnOutcome] = None,
     send_max_attempts: int = 3,
 ) -> Harness:
@@ -222,6 +225,7 @@ def make_harness(
         lead_s=lead_s,
         max_active_entries=max_active_entries,
         blocked_hosts=blocked_hosts,
+        browser_bot_disabled=browser_bot_disabled,
         send_max_attempts=send_max_attempts,
     )
     store = InMemoryIntakeStore(clock=clock, lead_s=lead_s)

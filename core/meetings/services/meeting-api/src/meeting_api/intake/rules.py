@@ -49,6 +49,7 @@ __all__ = [
     "Plan",
     "as_utc",
     "entry_auto_join",
+    "entry_rtms_session",
     "finished_window",
     "is_future_move",
     "is_live",
@@ -116,6 +117,9 @@ class Plan:
     time_zone: Optional[str]
     meeting_url: str
     auto_join: bool = True
+    #: The Zoom RTMS session this meeting is captured through, when an entry carries one. None for
+    #: every other meeting, which is every meeting a browser bot joins.
+    rtms: Optional[dict[str, str]] = None
 
 
 def as_utc(value: Any) -> Optional[datetime]:
@@ -128,6 +132,35 @@ def as_utc(value: Any) -> Optional[datetime]:
         else value
     )
     return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+#: The three values a Zoom RTMS capture needs, as they ride in ``metadata.rtms``, mapped to the
+#: environment names the bot reads. All three or nothing: the bot's own ``rtmsConfigFromEnv``
+#: returns null for a partial set and falls through to the BROWSER path, so a half-carried session
+#: is not a degraded capture — it is a bot walking into a Zoom call.
+RTMS_SESSION_KEYS = ("meeting_uuid", "stream_id", "server_url")
+
+
+def entry_rtms_session(metadata: Optional[Any]) -> Optional[dict[str, str]]:
+    """An entry's ``metadata.rtms`` as the three trimmed strings, or ``None``.
+
+    Total, for the same reason :func:`entry_auto_join` is: ``metadata`` is whatever the JSONB
+    column holds, so it may be a string, a number or a list, and several senders can point at one
+    meeting — one malformed blob must not break intake for the others. Every shape that is not
+    three non-blank strings reads as no session at all, never as a partial one.
+    """
+    if not isinstance(metadata, dict):
+        return None
+    rtms = metadata.get("rtms")
+    if not isinstance(rtms, dict):
+        return None
+    out: dict[str, str] = {}
+    for key in RTMS_SESSION_KEYS:
+        value = rtms.get(key)
+        if not isinstance(value, str) or not value.strip():
+            return None
+        out[key] = value.strip()
+    return out
 
 
 def entry_auto_join(metadata: Optional[Any]) -> bool:
@@ -253,6 +286,10 @@ def recompute(entries: Sequence[Planned]) -> Plan:
         time_zone=next((e.time_zone for e in ordered if e.time_zone is not None), None),
         meeting_url=ordered[0].meeting_url,
         auto_join=all(entry_auto_join(e.metadata) for e in ordered),
+        rtms=next(
+            (s for s in (entry_rtms_session(e.metadata) for e in ordered) if s is not None),
+            None,
+        ),
     )
 
 

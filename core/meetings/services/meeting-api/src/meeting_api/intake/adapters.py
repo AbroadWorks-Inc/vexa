@@ -199,12 +199,19 @@ def _plan_data(plan: Plan) -> dict[str, Any]:
     path (``apply_plan``, which merges this over the stored data) carry it from ONE place. A
     meeting goes dormant and is re-armed through the update path, so a flag written only at
     creation would be a flag that can be switched off and never switched back on."""
-    return {
+    data: dict[str, Any] = {
         "scheduled_at": iso_utc(plan.start),
         "title": plan.title,
         "constructed_meeting_url": plan.meeting_url,
         "auto_join": plan.auto_join,
     }
+    # The Zoom RTMS session — ALWAYS written, None when the plan has none. `apply_plan` merges
+    # this over the stored data, and a merge cannot remove a key that is absent: omitting it would
+    # leave a DEAD session behind the moment the calendar next touched the meeting. The next spawn
+    # would then dial a stream Zoom closed hours ago, and would NOT fall back to the browser,
+    # because it has all three values and believes them — a silent non-recording.
+    data["rtms"] = dict(plan.rtms) if plan.rtms is not None else None
+    return data
 
 
 def _entry_view(row: Any) -> EntryView:

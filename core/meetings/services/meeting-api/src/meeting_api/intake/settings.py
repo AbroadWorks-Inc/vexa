@@ -20,6 +20,8 @@ between the read and the lock is run again (§1.7). Each of these is read throug
 
 from __future__ import annotations
 
+from ..bot_spawn.env_flags import browser_bot_disabled_platforms
+
 import os
 from dataclasses import dataclass
 
@@ -68,6 +70,12 @@ class IntakeSettings:
     stop_link_retries: int = 1
     conflict_delay_min_s: float = 0.01
     conflict_delay_max_s: float = 0.05
+    #: §8f — platforms whose BROWSER BOT is disabled (`BROWSER_BOT_DISABLED_PLATFORMS`). Here it
+    #: refuses `join_now` ONLY: pasting a link for a platform captured automatically does nothing,
+    #: so say so instead of writing an entry nothing will ever act on. A CALENDAR entry for the
+    #: same platform is still created — the capture adopts that row for its title, attendees and
+    #: organiser, which is why this must never become a `_room()` check like `blocked_hosts`.
+    browser_bot_disabled: frozenset[str] = frozenset()
 
     @classmethod
     def from_env(cls) -> IntakeSettings:
@@ -84,6 +92,7 @@ class IntakeSettings:
             max_days_ahead=whole("ENTRY_MAX_DAYS_AHEAD", "30"),
             join_now_adopt_ahead_s=join_now_adopt_ahead_s(),
             lead_s=auto_join_lead_s(),
+            browser_bot_disabled=browser_bot_disabled_platforms(),
             blocked_hosts=frozenset(
                 h.strip().lower() for h in blocked.split(",") if h.strip()
             ),

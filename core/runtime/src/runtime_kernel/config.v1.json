@@ -251,6 +251,21 @@
    "description": "API-key credential path, brokered into spawned workers (alternative to the subscription mount)"
   },
   {
+   "key": "ZOOM_CLIENT_ID",
+   "class": "defaulted",
+   "default": "",
+   "description": "Zoom Marketplace app client id. A Zoom RTMS capture signs its handshake with HMAC-SHA256 over `<client_id>,<meeting_uuid>,<rtms_stream_id>`, so the runtime holds the pair and hands it to each capture pod (profiles.py). Unset ⇒ not passed down, and a deployment that records no Zoom meetings needs neither. Rotating them is a Secret change plus a runtime restart, never a bot image build.",
+   "targets": ["helm"]
+  },
+  {
+   "key": "ZOOM_CLIENT_SECRET",
+   "class": "defaulted",
+   "default": "",
+   "secret": true,
+   "description": "Zoom Marketplace app client secret; the HMAC key for the RTMS handshake signature. See ZOOM_CLIENT_ID. Blank is treated as unset rather than passed down, because a blank credential reaches Zoom and fails as a signature mismatch, which reads like a code bug rather than missing configuration.",
+   "targets": ["helm"]
+  },
+  {
    "key": "ANTHROPIC_AUTH_TOKEN",
    "class": "capability",
    "capability": "model_inference",

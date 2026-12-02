@@ -73,6 +73,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 from ..metrics import autojoin_lag
 from ..obs import log_event
+from ..rtms_trace import trace
 
 if TYPE_CHECKING:
     from ..sweeps.item_failures import ItemFailures
@@ -131,7 +132,8 @@ class DueWindow:
 
 def due_rows(rows: list[dict], *, now: datetime,
              lead_s: float = DEFAULT_LEAD_S, grace_s: float = DEFAULT_GRACE_S,
-             retry_backoff_s: float = DEFAULT_RETRY_BACKOFF_S) -> list[dict]:
+             retry_backoff_s: float = DEFAULT_RETRY_BACKOFF_S,
+             skip_platforms: frozenset[str] = frozenset()) -> list[dict]:
     """The PURE due-filter over ``scheduled`` rows: auto_join on (absent = on), a joinable link,
     ``scheduled_at`` inside [start - lead, start + grace], past any error backoff, and past the
     backoff owed to the LAST DISPATCH ATTEMPT for this occurrence (``auto_join_last_attempt``).
@@ -152,6 +154,9 @@ def due_rows(rows: list[dict], *, now: datetime,
     creates for the same occurrence, which is how the backoff outlives the row it was earned on.
     """
     window = DueWindow(now, lead_s, grace_s)
+    # Normalised ONCE, not per row: the value is typed by a person into a Helm file, so `Zoom` and
+    # ` zoom ` must mean what they plainly say rather than silently keep sending bots.
+    skip = frozenset(p.strip().lower() for p in skip_platforms if p and p.strip())
     due: list[dict] = []
     for row in rows:
         data = row.get("data") if isinstance(row.get("data"), dict) else {}
@@ -171,6 +176,17 @@ def due_rows(rows: list[dict], *, now: datetime,
         if data.get("auto_join") is False:
             continue
         if not row.get("native_meeting_id") or row.get("platform") in (None, "", "unknown"):
+            continue
+        # THIS PLATFORM IS CAPTURED ANOTHER WAY (§8d). Zoom RTMS streams a meeting's audio to us
+        # server-side, so a browser bot in the same room is a second recording of one meeting — and
+        # Zoom refuses the browser bot anyway. The row stays `scheduled`, which is NOT in the
+        # dedup's blocking set, so it never blocks the other path; the not-sent sweep ends it later
+        # and the portal hides it. Deliberately NOT done by faking the host's own opt-out
+        # (`metadata.olanote.auto_join`), which the portal would show as the host's choice.
+        if skip and str(row.get("platform", "")).strip().lower() in skip:
+            trace("auto_join.platform_skipped",
+                  meeting_id=row.get("id"), platform=row.get("platform"),
+                  native_meeting_id=row.get("native_meeting_id"))
             continue
         managed = bool(row.get("has_entries"))
         if not window.holds(data, managed=managed, scheduled_end_at=row.get("scheduled_end_at")):
@@ -262,6 +278,9 @@ async def auto_join_tick(
     lead_s: float = DEFAULT_LEAD_S,
     grace_s: float = DEFAULT_GRACE_S,
     retry_backoff_s: float = DEFAULT_RETRY_BACKOFF_S,
+    #: §8d — platforms the calendar must NOT auto-join because they are captured another way
+    #: (Zoom, once RTMS is live). Empty by default: an unset deployment behaves exactly as before.
+    skip_platforms: frozenset[str] = frozenset(),
     token_secret: Optional[str] = None,
     redis_url: Optional[str] = None,
     allow_uncapped: bool = False,
@@ -653,7 +672,7 @@ async def auto_join_tick(
 
     def _due(rows):
         due = due_rows(rows, now=now, lead_s=lead_s, grace_s=grace_s,
-                       retry_backoff_s=retry_backoff_s)
+                       retry_backoff_s=retry_backoff_s, skip_platforms=skip_platforms)
         counters["due"] += len(due)
         return due
 

@@ -191,6 +191,15 @@ spec:
               value: {{ .Values.meetingApi.intakeStopLinkRetries | default "1" | quote }}
             - name: AUTO_JOIN_LEAD_S
               value: {{ .Values.meetingApi.autoJoinLeadSeconds | default "120" | quote }}
+            # §8d — platforms captured another way, so no browser bot is sent for them (set to
+            # `zoom` once Zoom RTMS is live). Empty by default, which changes nothing.
+            - name: BROWSER_BOT_DISABLED_PLATFORMS
+              value: {{ .Values.meetingApi.browserBotDisabledPlatforms | default "" | quote }}
+            # TEMPORARY — step-by-step tracing of the Zoom RTMS path, off unless set. Removed with
+            # the rest of the trace once the path is proven (aw-notetaker
+            # docs-utpal/RTMS_LOGGING_LIST.md).
+            - name: RTMS_TRACE
+              value: {{ .Values.meetingApi.rtmsTrace | default "" | quote }}
             - name: NOT_SENT_SWEEP_INTERVAL_S
               value: {{ .Values.meetingApi.notSentSweepIntervalSeconds | default "30" | quote }}
             - name: BOT_SEND_MAX_ATTEMPTS

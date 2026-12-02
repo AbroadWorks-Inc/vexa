@@ -53,6 +53,7 @@ import traceback
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional, Sequence, cast
 
+from ..bot_spawn.env_flags import rtms_env_from_data
 from ..bot_spawn.auto_join import DueWindow, _calendar_bot_name
 from ..bot_spawn.env_flags import resolve_spawn_flag
 from ..bot_spawn.ports import (
@@ -259,6 +260,10 @@ class ExactRowSpawn:
                     self._runtime,
                     authority=self._authority,
                     user_id=user_id,
+                    # The Zoom RTMS session, when this meeting is captured that way. The pod reads
+                    # these three from its environment and dials Zoom instead of opening a browser;
+                    # None for every other spawn, which takes the browser path unchanged.
+                    extra_env=rtms_env_from_data(data),
                     platform=row["platform"],
                     native_meeting_id=row["native_meeting_id"],
                     meeting_url=data.get("constructed_meeting_url"),

@@ -629,6 +629,13 @@
    "description": "uvicorn/app log level"
   },
   {
+   "key": "RTMS_TRACE",
+   "class": "defaulted",
+   "default": "",
+   "description": "TEMPORARY — step-by-step tracing of the Zoom RTMS path, for finding the root cause of a capture failure. `1`/`true`/`yes`/`on` turns it on; unset or anything else is off. Every line it emits carries the marker `[RTMSTRACE]`, which is how the whole trace is found and removed once the path is proven (see docs-utpal/RTMS_LOGGING_LIST.md in aw-notetaker). Credential-shaped fields are logged as a length, never a value.",
+   "targets": ["helm"]
+  },
+  {
    "key": "ADMIN_API_URL",
    "class": "defaulted",
    "default": "(unset — calendar sync no-ops and the auto-join sweep cannot resolve the per-user cap, so it fails closed and refuses to spawn unless AUTO_JOIN_ALLOW_UNCAPPED=1)",
@@ -651,6 +658,13 @@
    "class": "defaulted",
    "default": "120",
    "description": "auto-join lead (s) — the bot is sent this long before data.scheduled_at, so it is standing in the lobby at the scheduled start rather than setting out then (#1208). Deploy values may override.",
+   "targets": ["helm"]
+  },
+  {
+   "key": "BROWSER_BOT_DISABLED_PLATFORMS",
+   "class": "defaulted",
+   "default": "",
+   "description": "§8d — comma-separated platforms for which a BROWSER BOT is the wrong way to capture a meeting, because the platform is captured another way (set to `zoom` once Zoom RTMS is live, so one Zoom meeting never gets both a browser bot and an RTMS capture). Case-insensitive. Empty ⇒ nothing is disabled, which is the previous behaviour. ONE value, read by BOTH halves: the auto-join sweep never marks such a row due (covering the calendar and join_now), and `refuse_browser_bot` refuses a spawn arriving by any other door (chiefly POST /bots) with 422 — unless it carries a Zoom RTMS session, which is a capture rather than a browser bot. A skipped calendar row stays `scheduled`, so it blocks no other spawn, and the not-sent sweep ends it later. Never implement this by faking the host's own opt-out (`metadata.olanote.auto_join`): the portal shows that as the host's choice.",
    "targets": ["helm"]
   },
   {
