@@ -2011,3 +2011,60 @@ def test_an_unfinished_spawn_names_its_workload_past_its_deadline():
     assert ending(claimed, now=at - timedelta(seconds=1)) is None
     assert ending(claimed, written=True) is None  # its session was written
     assert ending({}) is None  # no planned session
+
+
+# ── a Zoom RTMS capture is never retried ────────────────────────────────────────────────────────
+RTMS = {"meeting_uuid": "cYYt0W4vSACiKPwOua2MPg==",
+        "stream_id": "20f5f07e4e434e028692006cd88387fc",
+        "server_url": "wss://zoomiad206-247-10-121zssgw.iad.zoom.us:443"}
+
+
+def test_an_rtms_meeting_is_out_of_scope_for_retry():
+    """A Zoom RTMS stream CANNOT be rejoined: its id dies with the session, so a second bot can
+    only dial a stream Zoom has already closed.
+
+    MEASURED, 2026-12-02. The first live capture ran 29 minutes, reported `completed`, and was
+    retried anyway — `is_bot_failure` treats a completed-but-`lost` session as a failure, and an
+    RTMS pod exiting normally IS the runtime seeing its workload gone. Two retries spawned, each
+    failed in ~24 s against the dead stream, and a perfectly recorded meeting was marked `failed`.
+    """
+    store = _store()
+    mid = _meeting(store)
+    store.meetings[mid]["data"]["rtms"] = dict(RTMS)
+    assert retry.in_scope(store.view(mid)) is False
+
+
+def test_a_meeting_with_NO_rtms_session_is_still_in_scope():
+    """The control. Without it, the assertion above passes if retries break for everyone."""
+    store = _store()
+    mid = _meeting(store)
+    assert retry.in_scope(store.view(mid)) is True
+
+
+def test_a_completed_but_lost_rtms_session_is_not_due():
+    """End to end through the real decision, in the exact shape production produced."""
+    store = _store()
+    mid = _meeting(store)
+    store.meetings[mid]["data"]["rtms"] = dict(RTMS)
+    completed_lost = retry.Failure(status="completed", reason=None, message=None,
+                                   stage=None, lost=True)
+    assert _due(store, mid, completed_lost) is None
+
+
+def test_the_same_failure_IS_due_without_an_rtms_session():
+    """The control for the one above: a browser bot that is lost still gets its replacement."""
+    store = _store()
+    mid = _meeting(store)
+    completed_lost = retry.Failure(status="completed", reason=None, message=None,
+                                   stage=None, lost=True)
+    assert _due(store, mid, completed_lost) is not None
+
+
+def test_a_malformed_rtms_value_does_not_disable_retry_for_everyone():
+    """`data` is JSONB and holds whatever a writer put there. Only a real session blocks a retry;
+    a stray falsy value must not quietly turn retries off for a meeting that needs them."""
+    for blob in (None, "", {}, 0):
+        store = _store()
+        mid = _meeting(store)
+        store.meetings[mid]["data"]["rtms"] = blob
+        assert retry.in_scope(store.view(mid)) is True, repr(blob)

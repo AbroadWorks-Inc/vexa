@@ -202,6 +202,31 @@ def due_rows(rows: list[dict], *, now: datetime,
     return due
 
 
+def retry_rows_due(rows: list[dict], *, skip_platforms: frozenset[str] = frozenset()) -> list[dict]:
+    """The retry loop's rows, minus platforms whose browser bot is disabled (§8d).
+
+    THE SWEEP HAS TWO LOOPS and this gates the second. ``due_rows`` gates the first; ``_retry_one``
+    calls ``spawn_exact`` directly, so without this a retry could send a browser bot for a platform
+    where browser bots are disabled. That happened on 2026-12-02, and what stopped a bot joining
+    the call was a stale session making each pod look like a capture — luck, not a guard.
+
+    ``retry.in_scope`` now refuses an RTMS meeting at the source. This is the second layer: a
+    disabled platform does not spawn from here either, whatever reason brought the row in.
+    """
+    if not skip_platforms:
+        return list(rows)
+    skip = frozenset(p.strip().lower() for p in skip_platforms if p and p.strip())
+    kept: list[dict] = []
+    for row in rows:
+        if skip and str(row.get("platform", "")).strip().lower() in skip:
+            trace("auto_join.retry_platform_skipped",
+                  meeting_id=row.get("id"), platform=row.get("platform"),
+                  native_meeting_id=row.get("native_meeting_id"))
+            continue
+        kept.append(row)
+    return kept
+
+
 #: The auto-join sweep's name in ``sweep_item_failures`` and ``aw_sweep_items_total``.
 AUTO_JOIN = "auto-join"
 
@@ -705,5 +730,9 @@ async def auto_join_tick(
             limit=limit, after_of=lambda row: row["id"],
             item_id_of=lambda row: f"retry:{row['id']}", user_id_of=lambda row: row["user_id"],
             action=_retry_one,
+            # §8d — the SECOND loop. The due loop above is gated by `_due`; this one calls
+            # `spawn_exact` directly, so without a filter here a retry could send a browser bot
+            # for a platform where browser bots are disabled.
+            select=lambda rows: retry_rows_due(rows, skip_platforms=skip_platforms),
         )
     return counters

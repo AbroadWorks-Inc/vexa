@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from meeting_api.bot_spawn.auto_join import due_rows
+from meeting_api.bot_spawn.auto_join import due_rows, retry_rows_due
 
 NOW = datetime(2026, 12, 2, 10, 0, 0, tzinfo=timezone.utc)
 
@@ -118,3 +118,34 @@ def test_the_window_still_applies_to_a_platform_that_is_not_skipped():
     late["has_entries"] = False
     assert due_rows([late], now=NOW + timedelta(seconds=3600), lead_s=300, grace_s=600,
                     skip_platforms=frozenset({"zoom"})) == []
+
+
+# ── the RETRY loop is gated too ─────────────────────────────────────────────────────────────────
+def test_the_retry_path_is_gated_by_the_same_switch():
+    """THE SWEEP HAS TWO LOOPS, and only one was gated.
+
+        action=_one,  select=_due    # due meetings -> due_rows(skip_platforms=...)   gated
+        action=_retry_one            # retries      -> spawn_exact, no filter          NOT gated
+
+    `_retry_one` calls `spawn_exact` directly, so a retry could send a browser bot for a platform
+    where browser bots are disabled. On 2026-12-02 two retries spawned for a Zoom meeting after its
+    RTMS capture ended; nothing stopped them here, and what saved the call was a stale session
+    making each pod look like a capture — luck, not a guard.
+
+    `retry.in_scope` now refuses an RTMS meeting outright, which closes that case at the source.
+    This keeps the second layer honest: a disabled platform must not spawn from the retry loop
+    either, whatever reason brought it there.
+    """
+    zoom = row("zoom")
+    assert retry_rows_due([zoom], skip_platforms=frozenset({"zoom"})) == []
+
+
+def test_the_retry_path_still_runs_for_other_platforms():
+    """The control: gating the retry loop must not stop a Meet bot being replaced."""
+    meet = row("meet")
+    assert retry_rows_due([meet], skip_platforms=frozenset({"zoom"})) == [meet]
+
+
+def test_the_retry_path_is_unchanged_when_nothing_is_disabled():
+    rows = [row("zoom"), row("meet")]
+    assert retry_rows_due(rows) == rows
