@@ -33,6 +33,45 @@ export interface RtmsLifecycle {
 
 const MASTER_KEY = 'audio';
 
+//: Zoom RTMS audio: 16 kHz, mono, signed 16-bit little-endian (§5.3). Getting these wrong does
+//: not fail an upload — it makes the recording play slow or fast, which is far harder to notice
+//: than a refusal.
+const SAMPLE_RATE = 16_000;
+const CHANNELS = 1;
+const BITS = 16;
+const WAV_HEADER_BYTES = 44;
+
+/**
+ * One chunk of PCM as a SELF-CONTAINED WAV file.
+ *
+ * recording.v1 requires it: "WAV chunks: each self-contained with a RIFF header (server strips
+ * headers from 1+ when concatenating)". meeting-api's `recording_codec.py` reads 'RIFF' at 0,
+ * 'WAVE' at 8 and 'data' at EXACTLY offset 36, and refuses the whole recording otherwise — so
+ * this is the canonical 44-byte form with no extra chunks, not merely a valid WAV.
+ *
+ * Every chunk, not just the first: the server strips a header from each one in turn, and a later
+ * chunk without one would have 44 bytes of its own audio eaten instead.
+ */
+function wav(pcm: Uint8Array): Buffer {
+  const byteRate = (SAMPLE_RATE * CHANNELS * BITS) / 8;
+  const out = Buffer.alloc(WAV_HEADER_BYTES + pcm.length);
+  out.write('RIFF', 0, 'ascii');
+  out.writeUInt32LE(36 + pcm.length, 4);      // RIFF size = header(36) + data
+  out.write('WAVE', 8, 'ascii');
+  out.write('fmt ', 12, 'ascii');
+  out.writeUInt32LE(16, 16);                  // fmt body is 16 bytes (PCM)
+  out.writeUInt16LE(1, 20);                   // 1 = PCM, uncompressed
+  out.writeUInt16LE(CHANNELS, 22);
+  out.writeUInt32LE(SAMPLE_RATE, 24);
+  out.writeUInt32LE(byteRate, 28);
+  out.writeUInt16LE((CHANNELS * BITS) / 8, 32);  // block align
+  out.writeUInt16LE(BITS, 34);
+  out.write('data', 36, 'ascii');
+  out.writeUInt32LE(pcm.length, 40);
+  Buffer.from(pcm).copy(out, WAV_HEADER_BYTES);
+  return out;
+}
+
 export function createRtmsCapture(deps: { sink: RtmsSink; activity: RtmsActivity; lifecycle: RtmsLifecycle }): {
   start(): void;
   onAudio(userId: number, name: string, ts: number, pcm: Buffer): void;
@@ -70,14 +109,14 @@ export function createRtmsCapture(deps: { sink: RtmsSink; activity: RtmsActivity
       const stat = statFor(userId);
       const seq = seqs.get(userId) ?? 0;
       seqs.set(userId, seq + 1);
-      deps.sink.channelChunk(ch, seq, isFinal, 'wav', bytes,
+      deps.sink.channelChunk(ch, seq, isFinal, 'wav', wav(bytes),
         stat ? channelIdentity({ ...stat, name: roster.nameFor(userId) ?? stat.name }, roster.all().find((p) => p.userId === userId)?.participantId ?? null) : undefined);
     }
     const master = mix.master();
     if (master.length > masterSent || isFinal) {
       const bytes = master.subarray(masterSent);
       masterSent = master.length;
-      deps.sink.chunk(MASTER_KEY, masterSeq++, isFinal, 'wav', bytes);
+      deps.sink.chunk(MASTER_KEY, masterSeq++, isFinal, 'wav', wav(bytes));
     }
   };
 

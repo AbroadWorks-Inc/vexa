@@ -259,8 +259,22 @@ def is_bot_failure(failure: Failure) -> bool:
 
 
 def in_scope(meeting: MeetingView) -> bool:
-    """Entries manage the meeting and nobody has ended it."""
+    """Entries manage the meeting, nobody has ended it, and a second bot could actually help."""
     if not meeting.active_entries() or meeting.data.get("stop_requested"):
+        return False
+    # A ZOOM RTMS CAPTURE CANNOT BE RETRIED. Its stream id dies with the session, so a replacement
+    # can only dial a stream Zoom has already closed — there is no second chance to take.
+    #
+    # It needs saying because the failure LOOKS retryable: an RTMS pod exiting normally IS the
+    # runtime seeing its workload gone, so a clean `completed` arrives with `lost` set, which
+    # `is_bot_failure` reads as a dead bot. Measured 2026-12-02 on the first live capture: it ran
+    # 29 minutes, reported `completed`, and was retried twice anyway — each retry dying in ~24 s
+    # against the closed stream, and a perfectly recorded meeting left marked `failed`.
+    #
+    # This is also why `data.rtms` is NOT cleared when a meeting ends: it is the only thing that
+    # says this meeting was captured by RTMS, and clearing it would disarm this guard. Nothing
+    # reads the stale session any more — every spawn path is gated — so keeping it costs nothing.
+    if isinstance(meeting.data.get("rtms"), dict) and meeting.data["rtms"]:
         return False
     if meeting.aw is not None and meeting.aw.get("outcome_kind") is not None:
         return False
