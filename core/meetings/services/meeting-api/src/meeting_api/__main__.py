@@ -617,12 +617,22 @@ def _attach_background_loops(
     # likewise skips the tick. Both sweeps need Postgres (the intake store), so neither runs
     # without a session factory.
     from .intake.settings import auto_join_grace_s, auto_join_lead_s
+    from .bot_spawn.env_flags import browser_bot_disabled_platforms
+    from .rtms_trace import trace as rtms_trace
 
     auto_join_interval = float(os.getenv("AUTO_JOIN_SWEEP_INTERVAL_S", "30"))
     # One reader each (``intake.settings``), with the sweep's own defaults.
     auto_join_lead = auto_join_lead_s()
     auto_join_grace = auto_join_grace_s()
     auto_join_backoff = float(os.getenv("AUTO_JOIN_RETRY_BACKOFF_S", "300"))
+    # §8d — platforms captured another way, so no browser bot is ever sent for them (Zoom, once
+    # RTMS is live). ONE value, read here for the calendar sweep and again in `refuse_browser_bot`
+    # for every other door, so the two halves cannot disagree. A Helm value: no image to turn it
+    # on or off. Unset ⇒ unchanged.
+    auto_join_skip_platforms = browser_bot_disabled_platforms()
+    if auto_join_skip_platforms:
+        rtms_trace("browser_bot.disabled_platforms_configured",
+                   platforms=",".join(sorted(auto_join_skip_platforms)))
     admin_api_url = (os.getenv("ADMIN_API_URL") or "").rstrip("/")
     internal_secret = os.getenv("INTERNAL_API_SECRET") or ""
     # Fail-closed default: with no admin edge configured the per-user cap is unresolvable, so the
@@ -684,6 +694,7 @@ def _attach_background_loops(
                 publish_status=publish_status,
                 lead_s=auto_join_lead, grace_s=auto_join_grace,
                 retry_backoff_s=auto_join_backoff,
+                skip_platforms=auto_join_skip_platforms,
                 token_secret=os.getenv("ADMIN_TOKEN") or None,
                 redis_url=os.getenv("REDIS_URL"),
                 allow_uncapped=auto_join_allow_uncapped,

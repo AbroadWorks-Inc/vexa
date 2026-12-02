@@ -90,3 +90,65 @@ def resolve_spawn_flag(
         if v in _FALSE or v == "":
             return False
     raise InvalidFlagValue(field or env_name.lower())
+
+
+#: §8d — platforms for which a BROWSER BOT is the wrong way to capture a meeting, because the
+#: platform is captured another way. Set to ``zoom`` once Zoom RTMS is live: Zoom streams the
+#: meeting's audio to us server-side, so a browser bot in the same room is both a second recording
+#: and a thing Zoom refuses anyway.
+#:
+#: ONE value, read by BOTH halves of the decision — the calendar sweep's due filter
+#: (``auto_join.due_rows``), which never marks such a row due, and the spawn guard
+#: (``service.refuse_browser_bot``), which refuses one arriving by any other door. Two separate
+#: switches could disagree; this one cannot disagree with itself.
+BROWSER_BOT_DISABLED_PLATFORMS = "BROWSER_BOT_DISABLED_PLATFORMS"
+
+
+def browser_bot_disabled_platforms(
+    raw: Optional[str] = None, env: Optional[dict] = None
+) -> frozenset[str]:
+    """The platforms whose browser bot is disabled, lower-cased.
+
+    Unset or empty ⇒ an empty set, which disables nothing: an existing deployment is unchanged
+    until someone sets the value. ``raw`` and ``env`` are test seams; production reads the process
+    environment. Case and surrounding spaces are ignored, because the value is typed by a person
+    into a Helm file and ``Zoom`` silently continuing to send bots is the failure this prevents.
+    """
+    if raw is None:
+        source = os.environ if env is None else env
+        raw = source.get(BROWSER_BOT_DISABLED_PLATFORMS, "")
+    return frozenset(p.strip().lower() for p in (raw or "").split(",") if p.strip())
+
+
+#: THE definition of the Zoom RTMS session's shape: the key it carries in an entry's
+#: ``metadata.rtms`` and in ``meetings.data``, mapped to the environment name the bot reads.
+#:
+#: It lives here because three places need it — the entries path that stores a session, the spawn
+#: that hands it to the pod, and the guard that refuses a browser bot unless one is present. Three
+#: copies of a mapping drift; the one that drifts silently is the guard, and a guard that checks
+#: for the wrong names refuses nothing.
+RTMS_ENV_BY_SESSION_KEY = {
+    "meeting_uuid": "ZOOM_RTMS_MEETING_UUID",
+    "stream_id": "ZOOM_RTMS_STREAM_ID",
+    "server_url": "ZOOM_RTMS_SERVER_URL",
+}
+
+
+def rtms_env_from_data(data: Optional[dict]) -> Optional[dict[str, str]]:
+    """A meeting's stored RTMS session as the pod's environment, or ``None``.
+
+    ``None`` rather than ``{}`` for a meeting with no session: every other spawn must take the
+    browser path exactly as before. ALL THREE OR NOTHING — ``meetings.data`` is JSONB that has
+    outlived several schema shapes, and a partial set would start a pod that cannot sign its
+    handshake, falls through to the browser path, and joins the call.
+    """
+    session = (data or {}).get("rtms") if isinstance(data, dict) else None
+    if not isinstance(session, dict):
+        return None
+    env: dict[str, str] = {}
+    for key, env_name in RTMS_ENV_BY_SESSION_KEY.items():
+        value = session.get(key)
+        if not isinstance(value, str) or not value.strip():
+            return None
+        env[env_name] = value.strip()
+    return env

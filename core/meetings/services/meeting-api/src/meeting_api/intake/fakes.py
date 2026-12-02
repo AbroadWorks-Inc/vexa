@@ -262,6 +262,10 @@ class InMemoryIntakeStore:
                 "title": plan.title,
                 "constructed_meeting_url": plan.meeting_url,
                 "auto_join": plan.auto_join,
+                # ALWAYS written, None when absent — exactly as the real adapter does, because a
+                # merge cannot remove a key that is absent and a dead Zoom RTMS session left
+                # behind would be handed to the next spawn.
+                "rtms": dict(plan.rtms) if plan.rtms is not None else None,
             },
         }
         self.aw[meeting_id] = {

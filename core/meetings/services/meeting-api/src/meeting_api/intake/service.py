@@ -71,6 +71,7 @@ from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from urllib.parse import urlparse
 
 from ..collector.meeting_link import parse_meeting_url
+from ..rtms_trace import trace
 from ..obs import log_event
 from . import retry
 from .ports import (
@@ -87,6 +88,7 @@ from .ports import (
     StopPort,
 )
 from .rules import (
+    entry_rtms_session,
     FINISHED_STATUSES,
     is_future_move,
     is_live,
@@ -212,6 +214,7 @@ class IntakeService:
         now = self._clock()
         entry = parse_entry(body, now=now, max_days_ahead=self._settings.max_days_ahead)
         room = self._room(entry.meeting_url)
+        self._refuse_join_now_if_captured_automatically(entry, room)
 
         async def read(tx: IntakeTx) -> Optional[EntryView]:
             return await tx.find_entry(user_id, entry.user, entry.external_id)
@@ -677,6 +680,38 @@ class IntakeService:
             raise IntakeError(
                 "quota_exceeded", f"active entry quota reached ({count} of {limit})"
             )
+
+    def _refuse_join_now_if_captured_automatically(self, entry: Any, room: Room) -> None:
+        """§8f — an instant join for a platform captured automatically does nothing, so say so.
+
+        NARROW ON PURPOSE: ``join_now`` only. The same check inside ``_room()`` — where
+        ``blocked_hosts`` lives — would run for every entry and stop the CALENDAR creating Zoom
+        entries too. The capture adopts that scheduled row for its title, attendees and organiser,
+        so blocking it there loses all three on every Zoom meeting. §8d weighed that and rejected it.
+
+        The code is ``platform_not_enabled`` because the ``intake.v1`` error enum is sealed and a
+        new code would be a contract version bump. What distinguishes this refusal is the MESSAGE,
+        which the portal renders in place of its own wording — and its own wording ("not supported
+        yet") would be untrue here, since the meeting IS recorded, automatically.
+        """
+        disabled = self._settings.browser_bot_disabled
+        if not disabled or not getattr(entry, "join_now", False):
+            return
+        if str(room.platform or "").strip().lower() not in {p.lower() for p in disabled}:
+            return
+        # An entry CARRYING an RTMS session is the capture itself, not a browser bot, so it passes
+        # — the same exemption `refuse_browser_bot` makes at the spawn. Without it this guard would
+        # refuse the very capture it exists to make room for. A PARTIAL session is not exempt: the
+        # bot returns null for one and falls through to the browser path.
+        if entry_rtms_session(getattr(entry, "metadata", None)) is not None:
+            return
+        trace("entries.join_now_refused", platform=room.platform,
+              native_meeting_id=room.native_meeting_id)
+        raise IntakeError(
+            "platform_not_enabled",
+            f"{room.platform} meetings on this account are recorded automatically — "
+            f"you do not need to add them. A meeting hosted by another company cannot be recorded.",
+        )
 
     def _room(self, meeting_url: str) -> Room:
         parsed = parse_meeting_url(meeting_url)
