@@ -11,4 +11,4 @@
 - **A Zoom RTMS capture cannot open a browser, and a test now says so.** The guarantee rested on one
   line in the bot's entry point with nothing pinning it; `rtms-no-browser.test.ts` checks that the
   branch returns before the only browser launch, and that nothing reachable from the RTMS modules
-  imports the browser module at all.
+  calls a browser launcher.

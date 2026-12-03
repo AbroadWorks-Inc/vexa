@@ -65,17 +65,20 @@ const cfg = /rtmsConfigFromEnv\s*\(/.exec(code);
 check('the RTMS settings are read before the branch tests them',
   cfg !== null && branch !== null && cfg.index < branch.index);
 
-// ── 2) the import graph: the RTMS path cannot reach the browser ──────────────────────────────────
-// Walk every local import from rtms-session.ts. If any file in that closure imports capture-bridge,
-// a browser can be launched from inside the capture and property 1 would not notice.
-const BROWSER_MODULE = 'capture-bridge';
+// ── 2) the reachable code never LAUNCHES a browser ──────────────────────────────────────────────
+// Walk every local import from rtms-session.ts and check that nothing in that closure CALLS the
+// two functions that start a browser. The check is on calls, not on imports: `speaker-activity`
+// legitimately imports `rmsOf` (root-mean-square of a buffer, pure maths) from `capture-bridge`,
+// and the RTMS path has always used that writer — index.ts builds it and passes it in. Flagging
+// the IMPORT would mean flagging a shared maths helper; flagging the CALL is the real property.
+const BROWSER_CALLS = [/\blaunchBrowser\s*\(/, /\bstartCaptureBridge\s*\(/];
 
 function localImports(source: string): string[] {
   return [...source.matchAll(/from\s+'(\.\/[^']+)'/g)].map((m) => m[1]!);
 }
 
 const seen = new Set<string>();
-const reached: string[] = [];
+const launchers: string[] = [];
 const queue = ['./rtms-session.js'];
 while (queue.length > 0) {
   const spec = queue.shift()!;
@@ -88,19 +91,24 @@ while (queue.length > 0) {
   } catch {
     continue; // a package import, not a file in this directory
   }
-  if (file.includes(BROWSER_MODULE)) reached.push(file);
+  // capture-bridge DEFINES them; reaching its definition is not calling it from the RTMS path.
+  if (!file.includes('capture-bridge')) {
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, '')
+      .split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n');
+    if (BROWSER_CALLS.some((re) => re.test(code))) launchers.push(file);
+  }
   for (const dep of localImports(source)) queue.push(dep);
 }
 
-check(`nothing reachable from rtms-session imports ${BROWSER_MODULE}`,
-  reached.length === 0, reached.join(', '));
+check('nothing reachable from rtms-session LAUNCHES a browser',
+  launchers.length === 0, launchers.join(', '));
 check('the walk actually visited the RTMS modules (not an empty closure)',
   seen.has('rtms-session.ts') && seen.has('rtms-capture.ts'),
   [...seen].join(', '));
 
-// Control: the browser path DOES reach capture-bridge, so the walk above can detect it at all.
-check('control — index.ts itself does import the browser module',
-  localImports(index).some((s) => s.includes(BROWSER_MODULE)));
+// Control: index.ts DOES launch one, so the detector can find a launch at all.
+check('control — index.ts does launch a browser (so the check can detect one)',
+  BROWSER_CALLS.some((re) => re.test(index)));
 
 console.log('');
 if (failed) {

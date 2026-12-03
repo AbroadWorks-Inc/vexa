@@ -9,6 +9,7 @@ import type { LifecycleEvent } from './contracts.js';
 import type { LifecycleSink } from './ports.js';
 import { createRtmsCapture, type RtmsActivity, type RtmsLifecycle, type RtmsSink } from './rtms-capture.js';
 import { createRtmsClient, type RtmsSocket } from './rtms-client.js';
+import { uploadSpeakerActivity } from './signal-upload.js';
 
 export interface RtmsConfig {
   meetingUuid: string;
@@ -97,10 +98,14 @@ export function runRtmsSession(cfg: RtmsConfig, deps: RtmsSessionDeps): Promise<
 export async function startRtmsSession(
   cfg: RtmsConfig,
   bot: {
-    inv: { connectionId?: string };
+    inv: { connectionId?: string; recordingUploadUrl?: string };
     lifecycle: LifecycleSink;
     recording?: RtmsSink;
-    speakerActivity: RtmsActivity;
+    //: The writer, not just the sink: `uploadSpeakerActivity` reads its `path`.
+    speakerActivity: RtmsActivity & { path?: string };
+    //: Test seams, mirroring `uploadSpeakerActivity`'s own `opts.upload`. Production uses neither.
+    uploadActivity?: (writer: unknown, opts: { inv: unknown }) => Promise<unknown>;
+    runSession?: typeof runRtmsSession;
   },
 ): Promise<number> {
   const connectionId = bot.inv.connectionId ?? '';
@@ -116,7 +121,9 @@ export async function startRtmsSession(
   }
   const sink = bot.recording;
 
-  await runRtmsSession(cfg, {
+  const run = bot.runSession ?? runRtmsSession;
+  try {
+    await run(cfg, {
     connect: (url) => new WebSocket(url) as unknown as RtmsSocket,
     sink,
     activity: bot.speakerActivity,
@@ -135,6 +142,22 @@ export async function startRtmsSession(
       process.once('SIGTERM', handler);
       process.once('SIGINT', handler);
     },
-  });
+    });
+  } finally {
+    // WHO SPOKE WHEN. Without this file the worker's per-channel pass has names (from
+    // `channels/index.json`) but no timing to attach them to, so it falls back to the mixed
+    // recording and WhisperX's own diarisation — and the transcript says SPEAKER_00. Measured
+    // 2026-12-03 on the first complete RTMS meeting: `speaker_activity_frames.json` arrived as
+    // 2 bytes, `[]`, while the pod's own file held 400+ named frames.
+    //
+    // In a `finally` because a capture that died halfway still recorded who was speaking up to
+    // that point, and that is exactly the meeting someone will be trying to understand.
+    //
+    // Never throws: the recording and the transcript are already safe by here. Losing the NAMES
+    // is bad; turning that into a failed meeting would be worse.
+    const upload = bot.uploadActivity ?? uploadSpeakerActivity;
+    await Promise.resolve(upload(bot.speakerActivity as never, { inv: bot.inv as never }))
+      .catch(() => { /* best-effort, by design */ });
+  }
   return exitCode;
 }
