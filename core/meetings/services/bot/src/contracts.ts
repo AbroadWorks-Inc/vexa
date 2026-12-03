@@ -98,6 +98,35 @@ export function canTransition(from: BotStatus, to: BotStatus): boolean {
   return LIFECYCLE_TRANSITIONS[from].includes(to);
 }
 
+/** A record's first event. The table above is keyed by `BotStatus` and so cannot hold the edge
+ *  that opens a record; meeting-api's `LEGAL_TRANSITIONS` can, and allows exactly this one
+ *  (`None: frozenset({BotStatus.JOINING})`). Any other opener is answered `409`. */
+export const FIRST_STATUS: BotStatus = 'joining';
+
+/** True iff the server accepts `to` after `from` — THE rule, opening edge included. `from` is
+ *  `undefined` when nothing has been emitted yet, and then only `FIRST_STATUS` is accepted.
+ *  A repeat of the current status is a redelivery, which meeting-api answers 200 rather than 409
+ *  (`machine.py`, the LIFECYCLE-409 fix), so it is not a transition at all. */
+export function canFollow(from: BotStatus | undefined, to: BotStatus): boolean {
+  if (from === undefined) return to === FIRST_STATUS;
+  return from === to || canTransition(from, to);
+}
+
+/** `canFollow` as a refusal: the guard every emit path shares. An emit the server would answer
+ *  `409` is a contract violation in us, not a condition to handle. */
+export function assertLegalTransition(from: BotStatus | undefined, to: BotStatus): void {
+  if (!canFollow(from, to)) {
+    throw new Error(`lifecycle.v1: illegal transition ${from ?? 'none'} → ${to}`);
+  }
+}
+
+/** True iff the server would accept this whole record. Use this instead of writing
+ *  `i === 0 || …`: that spelling SKIPS the first event, which is the one edge the table above
+ *  cannot express and the one that has actually been wrong. */
+export function isLegalSequence(statuses: readonly BotStatus[]): boolean {
+  return statuses.every((s, i) => canFollow(i === 0 ? undefined : statuses[i - 1], s));
+}
+
 // ── acts.v1 ───────────────────────────────────────────────────────────────────────────
 
 /** A control-plane → bot command. Discriminated by `action` (acts.v1 `#/$defs/Act`). */

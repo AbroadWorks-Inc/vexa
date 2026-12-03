@@ -9,7 +9,7 @@
  * Run: npx tsx src/stress.test.ts
  */
 import { createOrchestrator } from './orchestrator.js';
-import { canTransition, type Act, type BotStatus, type LifecycleEvent } from './contracts.js';
+import { isLegalSequence, type Act, type BotStatus, type LifecycleEvent } from './contracts.js';
 import type { JoinDriver, JoinOutcome, Pipeline, LifecycleSink, ActsSource } from './ports.js';
 import type { Invocation } from './config.js';
 import { noopAloneness, noopPipeline, noopActs } from './test-doubles.js';
@@ -43,7 +43,7 @@ const noAloneness = noopAloneness();
 
 const terminals = (e: LifecycleEvent[]) => e.filter((x) => x.status === 'completed' || x.status === 'failed');
 const allLegal = (e: LifecycleEvent[]) =>
-  e.map((x) => x.status).every((st, i, s) => i === 0 || st === s[i - 1] || canTransition(s[i - 1], st));
+  isLegalSequence(e.map((x) => x.status));   // the ONE rule, opening edge included (contracts.ts)
 
 async function main(): Promise<void> {
   console.log('\n=== bot orchestrator stress (shake) ===');

@@ -281,6 +281,16 @@ class IntakeTx(Protocol):
 
     async def set_title(self, meeting_id: int, title: Optional[str]) -> None: ...
 
+    async def set_rtms(self, meeting_id: int, rtms: dict[str, str]) -> None:
+        """Store this meeting's Zoom RTMS session on ``data.rtms``, changing nothing else.
+
+        ``apply_plan`` is the only other writer of it, and a LIVE meeting is never re-planned
+        (R1) — which is every scheduled Zoom meeting by the time Zoom issues the session, because
+        its pod is spawned on the calendar's lead time. ``retry.in_scope`` reads this field to
+        refuse a retry no replacement pod could ever serve.
+        """
+        ...
+
     async def record_spawn_error(
         self, meeting_id: int, code: Optional[str], message: Optional[str]
     ) -> None:

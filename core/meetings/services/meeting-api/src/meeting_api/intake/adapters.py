@@ -541,6 +541,12 @@ class PostgresIntakeTx:
         meeting.data = {**data, "title": title}
         await self._db.flush()
 
+    async def set_rtms(self, meeting_id: int, rtms: dict[str, str]) -> None:
+        meeting = await self._locked_meeting(meeting_id)
+        data = meeting.data if isinstance(meeting.data, dict) else {}
+        meeting.data = {**data, "rtms": dict(rtms)}
+        await self._db.flush()
+
     async def record_spawn_error(
         self, meeting_id: int, code: Optional[str], message: Optional[str]
     ) -> None:
