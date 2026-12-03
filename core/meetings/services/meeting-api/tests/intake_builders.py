@@ -146,6 +146,19 @@ class Requests:
         return await self.service.remove_entry(user_id, body)
 
 
+class FakeSessionStore:
+    """Captures what the service leaves for a waiting pod. `fail` makes redis unavailable."""
+
+    def __init__(self) -> None:
+        self.written: dict[str, str] = {}
+        self.fail = False
+
+    async def set(self, key: str, value: str) -> None:
+        if self.fail:
+            raise ConnectionError("redis is down")
+        self.written[key] = value
+
+
 @dataclass
 class Harness(Requests):
     clock: FakeClock
@@ -154,6 +167,7 @@ class Harness(Requests):
     spawn: FakeSpawn
     stop: FakeStop
     publisher: FakePublisher
+    sessions: FakeSessionStore
     service: IntakeService
 
     def meeting_id(self, uuid: str) -> int:
@@ -192,7 +206,6 @@ def make_settings(
     lead_s: int = 300,
     max_active_entries: int = 100_000,
     blocked_hosts: frozenset[str] = frozenset({"meet.abroadworks.com"}),
-    browser_bot_disabled: frozenset[str] = frozenset(),
     send_max_attempts: int = 3,
     send_retry_backoff_s: int = 60,
     conflict_retries: int = 3,
@@ -202,7 +215,6 @@ def make_settings(
         join_now_adopt_ahead_s=3600,
         lead_s=lead_s,
         blocked_hosts=blocked_hosts,
-        browser_bot_disabled=browser_bot_disabled,
         max_active_entries=max_active_entries,
         send_max_attempts=send_max_attempts,
         send_retry_backoff_s=send_retry_backoff_s,
@@ -216,7 +228,6 @@ def make_harness(
     lead_s: int = 300,
     max_active_entries: int = 100_000,
     blocked_hosts: frozenset[str] = frozenset({"meet.abroadworks.com"}),
-    browser_bot_disabled: frozenset[str] = frozenset(),
     spawn_failure: Optional[SpawnOutcome] = None,
     send_max_attempts: int = 3,
 ) -> Harness:
@@ -225,15 +236,17 @@ def make_harness(
         lead_s=lead_s,
         max_active_entries=max_active_entries,
         blocked_hosts=blocked_hosts,
-        browser_bot_disabled=browser_bot_disabled,
         send_max_attempts=send_max_attempts,
     )
     store = InMemoryIntakeStore(clock=clock, lead_s=lead_s)
     spawn = FakeSpawn(store, failure=spawn_failure)
     stop = FakeStop(store)
     publisher = FakePublisher()
-    service = IntakeService(store, spawn, stop, publisher, settings, clock=clock)
-    return Harness(clock, settings, store, spawn, stop, publisher, service)
+    sessions = FakeSessionStore()
+    service = IntakeService(
+        store, spawn, stop, publisher, settings, clock=clock, session_store=sessions
+    )
+    return Harness(clock, settings, store, spawn, stop, publisher, sessions, service)
 
 
 def sweep_intake(**tick_kw: Any) -> dict[str, Any]:

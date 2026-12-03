@@ -63,6 +63,7 @@ meeting's time, link, title or entries change, ``meeting.removed`` (R8, R2), and
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import traceback
 from dataclasses import dataclass, field, replace
@@ -71,10 +72,10 @@ from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from urllib.parse import urlparse
 
 from ..collector.meeting_link import parse_meeting_url
-from ..rtms_trace import trace
 from ..obs import log_event
 from . import retry
 from .ports import (
+    RtmsSessionStore,
     ConstraintRace,
     EntryView,
     EventPublisher,
@@ -87,6 +88,7 @@ from .ports import (
     RecordedStop,
     StopPort,
 )
+from ..bot_spawn.env_flags import rtms_session_key
 from .rules import (
     entry_rtms_session,
     FINISHED_STATUSES,
@@ -196,6 +198,7 @@ class IntakeService:
         *,
         clock: Callable[[], datetime] = _utcnow,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        session_store: Optional[RtmsSessionStore] = None,
     ) -> None:
         self._store = store
         self._spawn = spawn
@@ -204,6 +207,7 @@ class IntakeService:
         self._settings = settings
         self._clock = clock
         self._sleep = sleep
+        self._session_store = session_store
         #: The app's meeting-level finish (§6.9 F-FIN), set by the composition root once the app
         #: exists: run for a meeting a ``join_now`` send ended after its claim.
         self.finish_meeting: Optional[Callable[..., Awaitable[None]]] = None
@@ -214,7 +218,6 @@ class IntakeService:
         now = self._clock()
         entry = parse_entry(body, now=now, max_days_ahead=self._settings.max_days_ahead)
         room = self._room(entry.meeting_url)
-        self._refuse_join_now_if_captured_automatically(entry, room)
 
         async def read(tx: IntakeTx) -> Optional[EntryView]:
             return await tx.find_entry(user_id, entry.user, entry.external_id)
@@ -226,6 +229,7 @@ class IntakeService:
         assert done is not None
         if done.spawn:
             done = await self._spawn_now(user_id, done, entry)
+        await self._announce_rtms(user_id, entry, done)
         return self._reply(done, entry.user, entry.external_id)
 
     async def remove_entry(self, user_id: int, body: Any) -> dict[str, Any]:
@@ -368,6 +372,35 @@ class IntakeService:
             "unavailable",
             "the entry's meeting link changed during the request; retry",
         )
+
+    async def _announce_rtms(self, user_id: int, entry: Any, done: Any) -> None:
+        """Leave this meeting's Zoom RTMS session where a pod that started before it can read it.
+
+        A failure is logged and does NOT fail the request, exactly as a leave command's is: the
+        entry is recorded either way, the pod keeps polling, and the next entry for the same
+        meeting writes the key again.
+        """
+        if self._session_store is None or done is None:
+            return
+        session = entry_rtms_session(getattr(entry, "metadata", None))
+        if session is None:
+            return
+        try:
+            await self._session_store.set(
+                rtms_session_key(done.meeting.id), json.dumps(session)
+            )
+        except _PROGRAMMING_ERRORS:
+            raise
+        except Exception as exc:
+            log_event(
+                "intake_rtms_session_store_failed",
+                audience="operator",
+                level="warning",
+                span="meetings.intake",
+                user_id=user_id,
+                meeting_id=str(done.meeting.id),
+                fields={"error": str(exc)},
+            )
 
     async def _leave(self, user_id: int, stop: RecordedStop) -> None:
         """§1.7 steps 5–6 for a stop this request recorded and committed. A failure is logged and
@@ -680,38 +713,6 @@ class IntakeService:
             raise IntakeError(
                 "quota_exceeded", f"active entry quota reached ({count} of {limit})"
             )
-
-    def _refuse_join_now_if_captured_automatically(self, entry: Any, room: Room) -> None:
-        """§8f — an instant join for a platform captured automatically does nothing, so say so.
-
-        NARROW ON PURPOSE: ``join_now`` only. The same check inside ``_room()`` — where
-        ``blocked_hosts`` lives — would run for every entry and stop the CALENDAR creating Zoom
-        entries too. The capture adopts that scheduled row for its title, attendees and organiser,
-        so blocking it there loses all three on every Zoom meeting. §8d weighed that and rejected it.
-
-        The code is ``platform_not_enabled`` because the ``intake.v1`` error enum is sealed and a
-        new code would be a contract version bump. What distinguishes this refusal is the MESSAGE,
-        which the portal renders in place of its own wording — and its own wording ("not supported
-        yet") would be untrue here, since the meeting IS recorded, automatically.
-        """
-        disabled = self._settings.browser_bot_disabled
-        if not disabled or not getattr(entry, "join_now", False):
-            return
-        if str(room.platform or "").strip().lower() not in {p.lower() for p in disabled}:
-            return
-        # An entry CARRYING an RTMS session is the capture itself, not a browser bot, so it passes
-        # — the same exemption `refuse_browser_bot` makes at the spawn. Without it this guard would
-        # refuse the very capture it exists to make room for. A PARTIAL session is not exempt: the
-        # bot returns null for one and falls through to the browser path.
-        if entry_rtms_session(getattr(entry, "metadata", None)) is not None:
-            return
-        trace("entries.join_now_refused", platform=room.platform,
-              native_meeting_id=room.native_meeting_id)
-        raise IntakeError(
-            "platform_not_enabled",
-            f"{room.platform} meetings on this account are recorded automatically — "
-            f"you do not need to add them. A meeting hosted by another company cannot be recorded.",
-        )
 
     def _room(self, meeting_url: str) -> Room:
         parsed = parse_meeting_url(meeting_url)

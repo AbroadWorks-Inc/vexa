@@ -7,6 +7,7 @@
  */
 import type { LifecycleEvent } from './contracts.js';
 import type { LifecycleSink } from './ports.js';
+import { redisSessionStoreFrom } from './adapters/rtms-session-store.js';
 import { createRtmsCapture, type RtmsActivity, type RtmsLifecycle, type RtmsSink } from './rtms-capture.js';
 import { createRtmsClient, type RtmsSocket } from './rtms-client.js';
 import { uploadSpeakerActivity } from './signal-upload.js';
@@ -35,6 +36,84 @@ export function rtmsConfigFromEnv(env: Record<string, string | undefined>): Rtms
     clientSecret: v('ZOOM_CLIENT_SECRET'),
   };
   return Object.values(cfg).every((x) => x.length > 0) ? cfg : null;
+}
+
+/**
+ * Platforms this deployment captures server-side, through RTMS, instead of with a browser in the
+ * room — `BROWSER_BOT_DISABLED_PLATFORMS`, the control plane's own value, passed down the spawn.
+ *
+ * ONE source of truth: meeting-api decides which platforms these are, and the pod is told rather
+ * than guessing, so the two ends cannot drift apart.
+ *
+ * ABSENT means `zoom`. A pod that lost the variable must never open a browser in a Zoom call by
+ * accident. PRESENT AND EMPTY hands Zoom back to the browser path — the deliberate way back, with
+ * no new image, which is the whole point of the value being configuration.
+ */
+const RTMS_ONLY_WHEN_UNSET = 'zoom';
+
+export function isRtmsOnly(
+  platform: string | null | undefined,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const raw = env.BROWSER_BOT_DISABLED_PLATFORMS ?? RTMS_ONLY_WHEN_UNSET;
+  const listed = raw.split(',').map((p) => p.trim().toLowerCase()).filter((p) => p !== '');
+  const name = (platform ?? '').trim().toLowerCase();
+  return name !== '' && listed.includes(name);
+}
+
+/** Where meeting-api leaves the session for a pod that started before the meeting. */
+export function rtmsSessionKey(meetingId: string | number): string {
+  return `rtms_session:meeting:${meetingId}`;
+}
+
+/**
+ * The stored session, merged with the app credentials the pod already has in its environment.
+ *
+ * Only the three values Zoom issues are stored; the client id and secret ride the spawn as before.
+ * Validation is `rtmsConfigFromEnv`'s, deliberately — one all-or-nothing rule for both doors, so a
+ * half-written store cannot produce a session the environment would have refused.
+ */
+export function rtmsSessionFromStore(
+  raw: string | null | undefined,
+  env: Record<string, string | undefined>,
+): RtmsConfig | null {
+  if (!raw) return null;
+  let stored: Record<string, unknown>;
+  try {
+    stored = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return null;                       // a torn or truncated write is absence, never a half session
+  }
+  const str = (k: string): string => (typeof stored[k] === 'string' ? (stored[k] as string) : '');
+  return rtmsConfigFromEnv({
+    ...env,
+    ZOOM_RTMS_MEETING_UUID: str('meeting_uuid'),
+    ZOOM_RTMS_STREAM_ID: str('stream_id'),
+    ZOOM_RTMS_SERVER_URL: str('server_url'),
+  });
+}
+
+/**
+ * Wait for the session Zoom has not issued yet.
+ *
+ * A POLL, not a subscription. The pod is started minutes before the meeting so that it is already
+ * running when Zoom rings — which is exactly why a message published at that instant can arrive
+ * before the pod is listening, and redis pub/sub keeps nothing for a late subscriber. Asking
+ * cannot miss what has already happened.
+ */
+export async function awaitRtmsSession(
+  fetchSession: () => Promise<RtmsConfig | null>,
+  opts: { deadlineMs: number; everyMs: number; now?: () => number; sleep?: (ms: number) => Promise<void> },
+): Promise<RtmsConfig | null> {
+  const now = opts.now ?? Date.now;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const giveUpAt = now() + opts.deadlineMs;
+  for (;;) {
+    const found = await fetchSession();
+    if (found) return found;
+    if (now() >= giveUpAt) return null;
+    await sleep(opts.everyMs);
+  }
 }
 
 export interface RtmsSessionDeps {
@@ -95,10 +174,54 @@ export function runRtmsSession(cfg: RtmsConfig, deps: RtmsSessionDeps): Promise<
  * upstream, whose own RTMS lane (issue #706) would land in it — so the smaller our footprint
  * there, the cheaper every future port.
  */
+const POLL_EVERY_MS = 2_000;
+//: meeting-api's own `DEFAULT_LOBBY_BUDGET_S`, for a spawn that carries no budget at all. The two
+//: defaults must stay equal: a pod that outwaits the reconcile sweep's pre-active grace (budget +
+//: 60 s) is reaped mid-wait and reported as a death it did not have.
+const LOBBY_BUDGET_FALLBACK_MS = 900_000;
+
+/**
+ * How long this pod may wait for Zoom to ring: the LOBBY BUDGET the spawn already carries.
+ *
+ * Not a setting of its own. `automaticLeave.waitingRoomTimeout` means "how long you may wait to be
+ * let into the meeting before giving up", issued to every spawn alike from `VEXA_LOBBY_BUDGET_S`.
+ * Waiting for the session Zoom issues when the host starts IS this pod's lobby wait, so it is the
+ * same number — and a second one could drift past the watchdog that is derived from this one.
+ */
+export function rtmsWaitMs(inv: { automaticLeave?: { waitingRoomTimeout?: number } }): number {
+  const budget = inv.automaticLeave?.waitingRoomTimeout;
+  return typeof budget === 'number' && budget > 0 ? budget : LOBBY_BUDGET_FALLBACK_MS;
+}
+
+/** Production wiring of the wait: poll the store until the session appears or the pod gives up. */
+async function waitForStoredSession(
+  inv: { redisUrl?: string; automaticLeave?: { waitingRoomTimeout?: number } },
+  meetingId: string | number | undefined,
+  env: Record<string, string | undefined>,
+): Promise<RtmsConfig | null> {
+  if (!inv.redisUrl || meetingId === undefined) return null;
+  const deadlineMs = rtmsWaitMs(inv);
+  const store = redisSessionStoreFrom(inv.redisUrl);
+  const key = rtmsSessionKey(meetingId);
+  console.log(`[bot] zoom rtms: no session in this spawn; waiting up to ${deadlineMs / 1000}s for ${key}`);
+  try {
+    return await awaitRtmsSession(
+      async () => rtmsSessionFromStore(await store.get(key), env),
+      { deadlineMs, everyMs: POLL_EVERY_MS },
+    );
+  } finally {
+    await store.quit();
+  }
+}
+
 export async function startRtmsSession(
-  cfg: RtmsConfig,
+  cfg: RtmsConfig | null,
   bot: {
-    inv: { connectionId?: string; recordingUploadUrl?: string };
+    inv: { connectionId?: string; recordingUploadUrl?: string; redisUrl?: string;
+           automaticLeave?: { waitingRoomTimeout?: number } };
+    //: The acts/session channel id (`meetingChannelId(inv)`), so a pod that started
+    //: before its meeting knows which stored session is its own.
+    meetingId?: string | number;
     lifecycle: LifecycleSink;
     recording?: RtmsSink;
     //: The writer, not just the sink: `uploadSpeakerActivity` reads its `path`.
@@ -106,10 +229,26 @@ export async function startRtmsSession(
     //: Test seams, mirroring `uploadSpeakerActivity`'s own `opts.upload`. Production uses neither.
     uploadActivity?: (writer: unknown, opts: { inv: unknown }) => Promise<unknown>;
     runSession?: typeof runRtmsSession;
+    //: How a pod started before the meeting gets the session Zoom issues later.
+    awaitSession?: () => Promise<RtmsConfig | null>;
   },
 ): Promise<number> {
   const connectionId = bot.inv.connectionId ?? '';
   let exitCode = 0;
+  const session = cfg ?? (bot.awaitSession
+    ? await bot.awaitSession()
+    : await waitForStoredSession(bot.inv, bot.meetingId, process.env));
+  if (!session) {
+    // The session never came: the meeting was never started, or Zoom never rang. END here, never
+    // fall back to the browser path — Zoom streams this meeting to us already, and a browser bot
+    // in the room would be a second recording Zoom refuses anyway.
+    await bot.lifecycle.emit({
+      connection_id: connectionId, status: 'failed', failure_stage: 'requested',
+      completion_reason: 'validation_error', reason: 'no Zoom RTMS session for this spawn',
+      exit_code: 1,
+    });
+    return 1;
+  }
   if (!bot.recording) {
     // Without a recording sink there is nowhere to put the audio, and a capture that runs with
     // nowhere to put it is the silent-success shape this whole design avoids.
@@ -123,7 +262,7 @@ export async function startRtmsSession(
 
   const run = bot.runSession ?? runRtmsSession;
   try {
-    await run(cfg, {
+    await run(session, {
     connect: (url) => new WebSocket(url) as unknown as RtmsSocket,
     sink,
     activity: bot.speakerActivity,

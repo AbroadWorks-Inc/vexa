@@ -46,9 +46,11 @@ const code = index
   .map((l) => l.replace(/\/\/.*$/, ''))
   .join('\n');
 
-const branch = /if\s*\(\s*rtms\s*\)\s*return\b/.exec(code);
-check('the RTMS branch RETURNS — it does not merely call and fall through', branch !== null,
-  'expected `if (rtms) return ...` in index.ts');
+// The platform test is as load-bearing as the session test: a Zoom pod spawned ahead of its
+// meeting has no session yet, and `rtms` alone would let it fall through and open a browser.
+const branch = /if\s*\(\s*rtms\s*\|\|\s*isRtmsOnly\s*\([^)]*\)\s*\)\s*return\b/.exec(code);
+check('the RTMS branch RETURNS for a session OR a Zoom spawn — it never falls through', branch !== null,
+  'expected `if (rtms || isRtmsOnly(inv.platform)) return ...` in index.ts');
 
 const launches = [...code.matchAll(/\blaunchBrowser\s*\(/g)];
 check('there is exactly one launchBrowser call site to guard', launches.length === 1,

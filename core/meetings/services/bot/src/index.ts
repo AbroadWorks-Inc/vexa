@@ -35,7 +35,7 @@ import { createBotRecordingSink } from './recording.js';
 import { createCaptureSignalRecorder, startBotLogSidecar, wrapTranscribeWithTap, wrapTranscriptWithSnapshot, type CaptureSignalRecorder } from './telemetry.js';
 import { uploadSignalTapes, uploadSpeakerActivity } from './signal-upload.js';
 import { createSpeakerActivityWriter } from './speaker-activity.js';
-import { rtmsConfigFromEnv, startRtmsSession } from './rtms-session.js';
+import { isRtmsOnly, rtmsConfigFromEnv, startRtmsSession } from './rtms-session.js';
 import { createSttFaultReporter } from './stt-faults.js';
 import { launchBrowser, startCaptureBridge, startRecording, restartMixedCapture, createSpeakController, type BrowserSession, type SpeakController } from './capture-bridge.js';
 import { alonenessAdaptersFor, createRemoteAudioActivityTap, createSilenceAlonenessSource, resolveAloneSilenceWindowMs } from './aloneness.js';
@@ -213,9 +213,11 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   console.log(`[bot] speaker-activity → ${speakerActivity.path}`);
 
   // Zoom RTMS: Zoom streams the meeting's audio to us server-side, so there is no page to open and
-  // nobody to join. Absent for every other spawn, which takes the browser path below unchanged.
+  // nobody to join. A Zoom spawn takes this branch WITH OR WITHOUT a session — one spawned ahead
+  // of the meeting has none yet, and must refuse rather than fall through and join the call.
+  // Absent for every other spawn, which takes the browser path below unchanged.
   const rtms = rtmsConfigFromEnv(process.env);
-  if (rtms) return await startRtmsSession(rtms, { inv, lifecycle, recording, speakerActivity });
+  if (rtms || isRtmsOnly(inv.platform)) return await startRtmsSession(rtms, { inv, lifecycle, recording, speakerActivity, meetingId });
 
   // The bot's own commentary, teed beside the tape. Started HERE — before the browser launches —
   // because the lines that explain a failed join are the ones emitted before anything else exists.

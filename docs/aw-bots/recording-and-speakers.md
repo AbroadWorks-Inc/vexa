@@ -258,7 +258,7 @@ delete raises, so meeting-api does not treat a still-running pod as removed (`k8
 
 | Limit | Effect | How to spot it |
 |---|---|---|
-| Zoom's web-client bot protection | Zoom refused the bot on 8 of 12 Zoom meetings between 2026-10-01 and 2026-10-12. It cannot be turned off from our side; the sanctioned path is Zoom RTMS (aw-notetaker `docs/superpowers/plans/2026-10-12-zoom-authorised-join.md`). | The meeting ends `failed`, `awaiting_admission_rejected`; the portal says Zoom blocked the notetaker |
+| A Zoom meeting nobody starts | The pod waits for Zoom's doorbell for the lobby budget (`VEXA_LOBBY_BUDGET_S`, 600 s) and then ends. Zoom's web-client bot protection is no longer reachable — the pod never asks to join ([0018](decisions/0018-zoom-pod-is-started-early-and-waits.md)) — but a node is held for that wait. | The meeting ends `failed`, `validation_error`, with no recording |
 | A Zoom host alone who says two short things minutes apart | If the track namer never binds the host's track, both remarks pass the hint gate, the exporter joins them into one long run (point runs have no gap limit), and the audio check fails. Not observed. Fixing it means changing how point runs join, which changes Teams and Jitsi turns too. | Zoom `_export.json`: `audio_mismatch` with `speakers_checked` 1 |
 | A Jitsi bridge session restart while the bot reports `ended` | A speaker who comes back may not get a channel | Fewer channels than speakers after a reconnect |
 | A channel's empty final chunk can reach meeting-api before its last data chunk | Seen in tests and live (0.1 s apart). Whether assembly handles that order is not checked | A channel master shorter than its recorder ran |
