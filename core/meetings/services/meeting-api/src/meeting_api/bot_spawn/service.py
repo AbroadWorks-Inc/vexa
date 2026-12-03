@@ -34,17 +34,15 @@ from ..callback_auth import tokened_callback_url
 from ..collector.meeting_link import canonical_zoom_url
 from ..config_preflight import CONFIG_FAULT_KINDS, cached_probe_verdict
 from ..obs import log_event
-from ..rtms_trace import trace
 from ..service_authority import (
     AllowAllServiceAuthority,
     ServiceAuthorityDenied,
     ServiceAuthorityRequest,
     ServiceAuthorityUnavailable,
 )
-from .env_flags import RTMS_ENV_BY_SESSION_KEY, browser_bot_disabled_platforms, env_flag
+from .env_flags import env_flag, spawn_env_with_rtms_platforms
 from .invocation import build_invocation, build_workload_spec, mint_meeting_token
 from .ports import (
-    BrowserBotDisabled,
     AuthSessionBusy,
     AuthSessionNotConfigured,
     DuplicateMeeting,
@@ -256,48 +254,6 @@ def per_channel_recording_enabled(
     value = os.getenv("PER_CHANNEL_RECORDING_PLATFORMS") if raw is None else raw
     platforms = {p.strip() for p in (value or "").split(",") if p.strip()}
     return bool(recording_enabled) and platform in platforms
-
-
-#: The environment names a Zoom RTMS capture needs, from THE one definition (env_flags).
-_RTMS_ENV_KEYS = tuple(RTMS_ENV_BY_SESSION_KEY.values())
-
-
-def _carries_rtms_session(extra_env: Optional[dict]) -> bool:
-    """Whether this spawn is an RTMS capture rather than a browser bot."""
-    if not extra_env:
-        return False
-    return all(str(extra_env.get(k) or "").strip() for k in _RTMS_ENV_KEYS)
-
-
-def refuse_browser_bot(
-    *, platform: str, extra_env: Optional[dict], raw: Optional[str] = None
-) -> None:
-    """Refuse a browser bot for a platform this deployment captures another way (§8d).
-
-    The SECOND half of one switch. The calendar sweep's due filter never marks such a row due, which
-    covers the calendar and `join_now` — both reach the spawn only through ``due_rows``. This covers
-    the door they do not use: ``POST /bots``, which is exactly how an RTMS capture arrives, and
-    therefore also how a browser bot could still be asked for by mistake.
-
-    A spawn CARRYING an RTMS session is allowed: it is a capture, not a browser bot. That exemption
-    is what lets one value say "no browser bots here" without blocking what replaces them.
-
-    ``raw`` is a test seam; production reads the environment.
-    """
-    disabled = browser_bot_disabled_platforms(raw=raw)
-    if not disabled or str(platform or "").strip().lower() not in disabled:
-        return
-    if _carries_rtms_session(extra_env):
-        return
-    trace("spawn.browser_bot_refused", platform=platform,
-          rtms_keys_present=sum(1 for k in _RTMS_ENV_KEYS if (extra_env or {}).get(k)))
-    raise BrowserBotDisabled(
-        f"a browser bot for '{platform}' is disabled on this deployment "
-        f"(BROWSER_BOT_DISABLED_PLATFORMS), because the platform is captured another way. "
-        f"A Zoom meeting is captured by RTMS: the spawn must carry "
-        f"{', '.join(_RTMS_ENV_KEYS)}. Remove the platform from "
-        f"BROWSER_BOT_DISABLED_PLATFORMS to allow browser bots for it again."
-    )
 
 
 def _bot_name_from_context(ctx: dict) -> Optional[str]:
@@ -538,10 +494,6 @@ async def request_bot(
             "claim_meeting_id and continue_meeting are exclusive: a claim spawns on a scheduled "
             "row, continue_meeting reopens a finished one"
         )
-    # §8d — before any DB, runtime or network work: a browser bot for a platform this deployment
-    # captures another way is refused, not quietly sent. A spawn carrying an RTMS session is a
-    # capture, not a browser bot, and passes.
-    refuse_browser_bot(platform=platform, extra_env=extra_env)
     authority = authority or AllowAllServiceAuthority()
     # 1. URL.
     constructed_url = meeting_url or construct_meeting_url(
@@ -996,7 +948,9 @@ async def request_bot(
             callback_url=tokened_callback_url(
                 f"{meeting_api_url}/runtime/callback", workload_id, internal_secret or ""
             ),
-            extra_env=extra_env,
+            # §8d — the pod is TOLD which platforms it must capture through RTMS instead of
+            # opening a browser, so the switch has one source of truth and cannot drift.
+            extra_env=spawn_env_with_rtms_platforms(extra_env),
         )
     except MeetingStopped:
         raise

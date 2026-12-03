@@ -38,6 +38,7 @@ from typing import (
     Mapping,
     Optional,
     Protocol,
+    runtime_checkable,
     Sequence,
 )
 
@@ -486,3 +487,13 @@ class IntakeReads(Protocol):
         meeting and ``IntakeError("meeting_not_finished")`` if the meeting isn't finished.
         """
         ...
+
+
+@runtime_checkable
+class RtmsSessionStore(Protocol):
+    """Leaves the Zoom RTMS session where a waiting pod can read it.
+
+    Mirrors ``redis_client.set(key, value)``. ``fakeredis.aioredis`` satisfies this directly.
+    """
+
+    async def set(self, key: str, value: str) -> Any: ...

@@ -400,16 +400,6 @@ class TranscriptionNotConfigured(Exception):
     """transcribe_enabled=true but no transcription backend resolved (Settings nor env)."""
 
 
-class BrowserBotDisabled(Exception):
-    """§8d — this deployment captures this platform another way, so a browser bot is refused.
-
-    Raised instead of spawning, because the alternative is silent: a Zoom pod with no RTMS session
-    finds no settings, falls through to the browser path and joins the call, while the RTMS stream
-    Zoom opened times out unused. Nothing logs an error, because nothing considers it one.
-    """
-
-
-
 #: ``meetings.data`` key: the workloads whose delete wasn't confirmed when the meeting ended or
 #: freed its link, each ``{workload, since}``, whatever the meeting's status now. The reconcile
 #: sweep retries each (§6.9 F-K2, F-I).

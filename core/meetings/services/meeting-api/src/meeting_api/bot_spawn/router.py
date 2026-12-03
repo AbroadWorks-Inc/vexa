@@ -28,7 +28,6 @@ from ..service_authority import (
 )
 from .env_flags import InvalidFlagValue, resolve_spawn_flag
 from .ports import (
-    BrowserBotDisabled,
     AuthSessionBusy,
     AuthSessionNotConfigured,
     MaxBotsExceeded,
@@ -528,11 +527,6 @@ def build_router(
                 webhook_secret=x_user_webhook_secret,
                 webhook_events=webhook_events,
             )
-        except BrowserBotDisabled as e:
-            # §8d — this deployment captures this platform another way (Zoom → RTMS). 422, like the
-            # other "the request cannot be fulfilled as given" refusals on this route, and NOT 503:
-            # nothing is broken or temporarily unavailable, so a retry will not help.
-            raise HTTPException(status_code=422, detail=str(e))
         except TranscriptionNotConfigured as e:
             raise HTTPException(status_code=503, detail=str(e))
         except AuthSessionNotConfigured as e:

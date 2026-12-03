@@ -12,9 +12,10 @@
  *
  * Run: npx tsx src/rtms-session.test.ts
  */
-import { rtmsConfigFromEnv, runRtmsSession } from './rtms-session.js';
+import { awaitRtmsSession, rtmsWaitMs, isRtmsOnly, rtmsSessionFromStore, rtmsSessionKey, rtmsConfigFromEnv, runRtmsSession, startRtmsSession } from './rtms-session.js';
 
 let failed = 0;
+const CFG_FIXTURE = { meetingUuid: 'u', streamId: 's', serverUrl: 'wss://x', clientId: 'c', clientSecret: 'k' };
 const check = (name: string, cond: boolean, detail?: string): void => {
   if (!cond) failed++;
   console.log(`  ${cond ? '✅' : '❌'} ${name}${cond || !detail ? '' : ` — ${detail}`}`);
@@ -160,6 +161,128 @@ console.log('\n=== a refused handshake fails, and still terminates ===');
   check('and names data_opt, not just "no audio"', /23|data_opt/i.test(last.reason ?? ''), last.reason);
   check('active was never claimed', !h.events.some((e) => e.status === 'active'),
     h.events.map((e) => e.status).join(','));
+}
+
+console.log('\n=== which platforms are captured by RTMS, not by a browser ===');
+// ONE source of truth with the control plane: meeting-api passes its own
+// `BROWSER_BOT_DISABLED_PLATFORMS` down the spawn, so the two sides cannot disagree.
+{
+  const UNSET: Record<string, string | undefined> = {};
+  const SET = { BROWSER_BOT_DISABLED_PLATFORMS: 'zoom' };
+
+  check('zoom is captured by RTMS only', isRtmsOnly('zoom', SET));
+  check('padding and case do not defeat it', isRtmsOnly('  Zoom  ', SET));
+  for (const p of ['meet', 'teams', 'jitsi', 'livekit']) {
+    check(`${p} still takes the browser path`, !isRtmsOnly(p, SET));
+  }
+  check('an absent platform takes the browser path', !isRtmsOnly(undefined, SET) && !isRtmsOnly(null, SET));
+  check('more than one platform can be listed',
+    isRtmsOnly('teams', { BROWSER_BOT_DISABLED_PLATFORMS: 'zoom, teams' }));
+
+  // The two ends of the escape hatch. A pod must never open a browser in a Zoom call BY ACCIDENT,
+  // so an absent variable still protects Zoom; turning it off has to be someone's explicit act.
+  check('an ABSENT variable still protects zoom — a lost env var cannot put a bot in the call',
+    isRtmsOnly('zoom', UNSET));
+  check('an EMPTY variable hands zoom back to the browser — reversible with no new image',
+    !isRtmsOnly('zoom', { BROWSER_BOT_DISABLED_PLATFORMS: '' }));
+}
+
+console.log('\n=== a zoom spawn carrying no session refuses, it does not capture ===');
+{
+  const events: Array<{ status?: string; reason?: string }> = [];
+  let ran = 0;
+  const bot = {
+    inv: { connectionId: 'c1' },
+    lifecycle: { emit: async (e: { status?: string; reason?: string }) => { events.push(e); } },
+    recording: {},
+    speakerActivity: { level: () => {}, close: async () => {} },
+    runSession: () => { ran++; return Promise.resolve(); },
+  } as unknown as Parameters<typeof startRtmsSession>[1];
+
+  const code = await startRtmsSession(null, bot);
+  check('no session is ever opened', ran === 0);
+  check('it exits 1', code === 1, String(code));
+  check('the terminal event is failed', events[events.length - 1]?.status === 'failed', JSON.stringify(events));
+  check('and the reason names the missing session', /session/i.test(events[events.length - 1]?.reason ?? ''),
+    events[events.length - 1]?.reason);
+}
+
+console.log('\n=== a pod spawned early WAITS for the session Zoom has not issued yet ===');
+// Polling, not pub/sub: a message published before the pod subscribed is gone for good, and the
+// pod is spawned minutes early precisely so it is not listening yet. A poll cannot miss.
+{
+  let asked = 0;
+  const found = await awaitRtmsSession(
+    async () => (++asked < 3 ? null : CFG_FIXTURE),
+    { deadlineMs: 60_000, everyMs: 10, sleep: async () => {} },
+  );
+  check('it keeps asking until the session appears', asked === 3, String(asked));
+  check('it returns the session it found', found?.streamId === 's', JSON.stringify(found));
+}
+{
+  let asked = 0;
+  let clock = 0;
+  const found = await awaitRtmsSession(
+    async () => { asked++; return null; },
+    { deadlineMs: 50, everyMs: 10, now: () => (clock += 20), sleep: async () => {} },
+  );
+  check('a meeting nobody starts gives up', found === null);
+  check('and it stops asking — it does not poll for ever', asked > 0 && asked < 10, String(asked));
+}
+
+console.log('\n=== how long it waits is the LOBBY BUDGET the spawn already carries ===');
+// Not a knob of its own. `automaticLeave.waitingRoomTimeout` is what every spawn is issued
+// (meeting-api `lobby_budget_ms()`, VEXA_LOBBY_BUDGET_S, 900 s) and it means exactly this: how
+// long this pod may wait to be let into the meeting before giving up. Waiting for Zoom's session
+// IS this pod's lobby wait. A second number would drift from it — and worse, could outlive the
+// reconcile sweep's pre-active grace (budget + 60 s), which would reap the pod mid-wait.
+{
+  check('it takes the budget from the invocation',
+    rtmsWaitMs({ automaticLeave: { waitingRoomTimeout: 123_000 } }) === 123_000,
+    String(rtmsWaitMs({ automaticLeave: { waitingRoomTimeout: 123_000 } })));
+  check('no budget falls back to the server\u2019s own default, not a different one',
+    rtmsWaitMs({}) === 900_000, String(rtmsWaitMs({})));
+  check('a nonsense budget falls back rather than giving up instantly',
+    rtmsWaitMs({ automaticLeave: { waitingRoomTimeout: 0 } }) === 900_000 &&
+    rtmsWaitMs({ automaticLeave: { waitingRoomTimeout: -5 } }) === 900_000);
+}
+
+console.log('\n=== the waited-for session is captured, not refused ===');
+{
+  const events: Array<{ status?: string; reason?: string }> = [];
+  let ran = 0;
+  const bot = {
+    inv: { connectionId: 'c1' },
+    lifecycle: { emit: async (e: { status?: string; reason?: string }) => { events.push(e); } },
+    recording: {},
+    speakerActivity: { level: () => {}, close: async () => {} },
+    runSession: () => { ran++; return Promise.resolve(); },
+    awaitSession: async () => CFG_FIXTURE,
+  } as unknown as Parameters<typeof startRtmsSession>[1];
+
+  const code = await startRtmsSession(null, bot);
+  check('the session that arrived is run', ran === 1, String(ran));
+  check('it exits 0', code === 0, String(code));
+  check('it is never refused', !events.some((e) => e.status === 'failed'), JSON.stringify(events));
+}
+
+console.log('\n=== the session meeting-api leaves in redis ===');
+// The three values Zoom issues; the app id and secret are already in the pod's environment. The
+// field names are `RTMS_ENV_BY_SESSION_KEY`'s own, so meeting-api writes the dict it already has.
+{
+  const env = { ZOOM_CLIENT_ID: 'cid', ZOOM_CLIENT_SECRET: 'secret' };
+  const stored = JSON.stringify({ meeting_uuid: 'u', stream_id: 's', server_url: 'wss://x' });
+
+  check('the key is per meeting', rtmsSessionKey(42) === 'rtms_session:meeting:42');
+  check('nothing stored yet is not an error', rtmsSessionFromStore(null, env) === null);
+  check('a complete session is read back', rtmsSessionFromStore(stored, env)?.streamId === 's');
+  check('and it carries the app credentials from the environment',
+    rtmsSessionFromStore(stored, env)?.clientId === 'cid');
+  check('rubbish is refused, never half-used', rtmsSessionFromStore('{not json', env) === null);
+  check('a partial session is refused — the same all-or-nothing rule as the environment',
+    rtmsSessionFromStore(JSON.stringify({ meeting_uuid: 'u', stream_id: 's' }), env) === null);
+  check('no app credentials means no session, however complete the store',
+    rtmsSessionFromStore(stored, {}) === null);
 }
 
 if (failed) { console.error(`\n❌ rtms-session: ${failed} check(s) FAILED.`); process.exit(1); }

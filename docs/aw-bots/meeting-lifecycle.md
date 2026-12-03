@@ -41,6 +41,12 @@ A `join_now` entry adopts a meeting on that link whose start is within
 One live bot per link. A meeting that becomes due while another bot is still on its link waits,
 and its bot goes when the link is free.
 
+A Zoom meeting goes the same way and at the same time. Its pod opens no browser and joins nothing:
+it waits for the session Zoom issues when the host starts the meeting, then records what Zoom
+streams to us. It is sent early for the same reason every other bot is — Zoom discards a meeting's
+audio 60 s after it rings, and a pod created at that moment takes about 90 s to be ready. See
+[decision 0018](decisions/0018-zoom-pod-is-started-early-and-waits.md).
+
 ## Send budget
 
 Meetings that entries manage get `BOT_SEND_MAX_ATTEMPTS` sends (default 3),
@@ -77,7 +83,7 @@ answer. The meeting ends with that reason: `failed` with `bot.failed`, or `compl
 | `stopped` | A user called `POST /v2/meetings/{id}/stop`. |
 | `evicted` | The host removed the bot after it was in the call. |
 | `startup_alone` | Nobody joined. |
-| `awaiting_admission_rejected` | The host denied the bot, or the platform refused it (Zoom: "automated bots aren't allowed", which needs Zoom RTMS), or the join ended blocked (`needs_help`) without admission. The bot maps a `blocked` join to this reason (`bot/src/orchestrator.ts` `OUTCOME_FAIL`). |
+| `awaiting_admission_rejected` | The host denied the bot, or the platform refused it, or the join ended blocked (`needs_help`) without admission. The bot maps a `blocked` join to this reason (`bot/src/orchestrator.ts` `OUTCOME_FAIL`). Zoom no longer reaches this reason: its pod never asks to be let in ([0018](decisions/0018-zoom-pod-is-started-early-and-waits.md)). |
 | `auth_session_missing` | The bot's signed-in profile is signed out. |
 | `validation_error` | The link is not a meeting the bot can join. |
 | `max_bot_time_exceeded` | The bot reached its time cap. |

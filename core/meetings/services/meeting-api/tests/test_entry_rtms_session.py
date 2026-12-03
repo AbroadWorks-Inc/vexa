@@ -22,9 +22,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-import pytest
 
-from meeting_api.intake.rules import RTMS_SESSION_KEYS, entry_rtms_session, recompute
+from meeting_api.intake.rules import entry_rtms_session, recompute
 
 UUID = "cYYt0W4vSACiKPwOua2MPg=="
 STREAM = "20f5f07e4e434e028692006cd88387fc"
@@ -133,7 +132,7 @@ def test_auto_join_still_works_alongside_a_session():
 
 
 # ── out of meetings.data, into the pod's environment ────────────────────────────────────────────
-from meeting_api.bot_spawn.env_flags import RTMS_ENV_BY_SESSION_KEY, rtms_env_from_data  # noqa: E402
+from meeting_api.bot_spawn.env_flags import rtms_env_from_data  # noqa: E402
 
 ENV = {
     "ZOOM_RTMS_MEETING_UUID": UUID,
@@ -159,24 +158,6 @@ def test_a_malformed_stored_session_is_no_session():
     assert rtms_env_from_data({"rtms": "nonsense"}) is None
     assert rtms_env_from_data({"rtms": {"stream_id": STREAM}}) is None
     assert rtms_env_from_data({"rtms": dict(SESSION, server_url="")}) is None
-
-
-def test_the_mapping_is_the_single_definition_the_spawn_guard_also_uses():
-    """Three places needed this mapping; a second copy drifts. The guard that refuses a browser
-    bot checks for exactly these names, so they must come from one place."""
-    from meeting_api.bot_spawn.service import _RTMS_ENV_KEYS
-
-    assert set(_RTMS_ENV_KEYS) == set(RTMS_ENV_BY_SESSION_KEY.values())
-    assert set(RTMS_ENV_BY_SESSION_KEY) == set(RTMS_SESSION_KEYS)
-
-
-def test_the_environment_a_stored_session_produces_satisfies_the_spawn_guard():
-    """End to end for the two halves: what the entries path produces is what the guard accepts,
-    so an RTMS capture is never refused as if it were a browser bot."""
-    from meeting_api.bot_spawn.service import refuse_browser_bot
-
-    refuse_browser_bot(platform="zoom", extra_env=rtms_env_from_data({"rtms": dict(SESSION)}),
-                       raw="zoom")
 
 
 # ── a dead session must not survive a plan update ───────────────────────────────────────────────
