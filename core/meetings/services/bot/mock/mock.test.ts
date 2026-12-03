@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createOrchestrator } from '../src/orchestrator.js';
-import { canTransition, type Act, type BotStatus, type CompletionReason, type LifecycleEvent, type TranscriptSegment } from '../src/contracts.js';
+import { isLegalSequence, type Act, type BotStatus, type CompletionReason, type LifecycleEvent, type TranscriptSegment } from '../src/contracts.js';
 import type { ActsSource, LifecycleSink, TranscriptSink } from '../src/ports.js';
 import type { Invocation } from '../src/config.js';
 import { SCENARIOS, type Scenario, type ScenarioName, fakeJoinDriver, fakePipeline, mockSegment } from './scenarios.js';
@@ -46,7 +46,7 @@ const INV: Invocation = {
 };
 
 const seq = (e: LifecycleEvent[]) => e.map((x) => x.status);
-const legal = (s: BotStatus[]) => s.every((st, i) => i === 0 || st === s[i - 1] || canTransition(s[i - 1], st));
+const legal = isLegalSequence;   // the ONE rule, opening edge included (contracts.ts)
 const timeout = (ms: number) => new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), ms));
 
 interface Expect { status: BotStatus; reason: CompletionReason; stage?: string; recorded?: number; minSegs?: number; leaveAfter?: number; speakAfter?: number; }

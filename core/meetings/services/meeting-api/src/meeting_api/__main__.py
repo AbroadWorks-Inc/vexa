@@ -1043,7 +1043,13 @@ def _build_intake(session_factory, meeting_repo, runtime, *, service_authority, 
         redis_url=os.getenv("REDIS_URL"),
         allow_uncapped=env_flag("AUTO_JOIN_ALLOW_UNCAPPED", default=False),
     )
-    service = IntakeService(store, spawn, stop, publisher, IntakeSettings.from_env())
+    # The RTMS session goes to a pod that is ALREADY WAITING for it, through the same Redis the
+    # bot reads (`commands` is the shared client, REDIS_URL). Without this the handoff is dropped
+    # in silence: `_announce_rtms` returns early on a `None` store, so a Zoom pod waits its whole
+    # budget for a key nobody writes. Pinned by `tests/test_intake_session_store_wiring.py`.
+    service = IntakeService(
+        store, spawn, stop, publisher, IntakeSettings.from_env(), session_store=commands,
+    )
     return _Intake(store, service, stop, publisher)
 
 

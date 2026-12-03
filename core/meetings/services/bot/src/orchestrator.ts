@@ -12,7 +12,7 @@
  * End signals while active: an acts.v1 `leave` (→ stopped), host removal (→ evicted), or a
  * timeout (→ left_alone / max_bot_time_exceeded). Any failure short-circuits to `failed`
  * with the right failure_stage + completion_reason. Every transition is guarded by
- * `canTransition` — an illegal emit is a contract violation that throws.
+ * `assertLegalTransition` — an illegal emit is a contract violation that throws.
  */
 import type { Invocation } from './config.js';
 import {
@@ -20,7 +20,7 @@ import {
   type CompletionReason,
   type LifecycleEvent,
   type Act,
-  canTransition,
+  assertLegalTransition,
   isTerminal,
 } from './contracts.js';
 import { buildJoinEvidence } from './join-evidence.js';
@@ -206,9 +206,7 @@ export function createOrchestrator(inv: Invocation, deps: OrchestratorDeps) {
   const eventTime = (): string => deps.now?.() ?? new Date().toISOString();
 
   const emit = async (status: BotStatus, extra: Partial<LifecycleEvent> = {}): Promise<void> => {
-    if (status !== cur && !canTransition(cur, status)) {
-      throw new Error(`lifecycle.v1: illegal transition ${cur} → ${status}`);
-    }
+    assertLegalTransition(cur, status);
     cur = status;
     if (status === 'awaiting_admission') reachedLobby = true;
     // A terminal event is the LAST thing anyone hears from this bot — if the meeting was degraded,

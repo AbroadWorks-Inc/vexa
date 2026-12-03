@@ -459,6 +459,13 @@ class _FakeTx:
         row = self._s.meetings[meeting_id]
         self._s.meetings[meeting_id] = {**row, "data": {**row["data"], "title": title}}
 
+    async def set_rtms(self, meeting_id: int, rtms: dict[str, str]) -> None:
+        row = self._s.meetings[meeting_id]
+        self._s.meetings[meeting_id] = {
+            **row,
+            "data": {**row["data"], "rtms": dict(rtms)},
+        }
+
     async def record_spawn_error(
         self, meeting_id: int, code: Optional[str], message: Optional[str]
     ) -> None:

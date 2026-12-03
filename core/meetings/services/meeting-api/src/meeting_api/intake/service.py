@@ -571,6 +571,15 @@ class IntakeService:
         await w.tx.save_entry(user_id, entry, room, target.id)
         if target.status == "scheduled":
             await self._replan(w.tx, target.id, target.room)
+        else:
+            # A live meeting is never re-planned (R1), and `recompute` is the plan's only other
+            # writer — so without this the Zoom session reaches redis and the pod, but never the
+            # meeting. `retry.in_scope` reads `data.rtms` to refuse a retry that could only dial a
+            # stream Zoom has closed, and a Zoom pod spawned on the calendar's lead time makes
+            # this branch the ONLY path a scheduled Zoom meeting takes.
+            session = entry_rtms_session(entry.metadata)
+            if session is not None:
+                await w.tx.set_rtms(target.id, session)
         await w.event(target.id, "meeting.updated")
 
     def _target(

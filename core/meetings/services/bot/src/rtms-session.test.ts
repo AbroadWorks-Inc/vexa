@@ -13,6 +13,7 @@
  * Run: npx tsx src/rtms-session.test.ts
  */
 import { awaitRtmsSession, rtmsWaitMs, isRtmsOnly, rtmsSessionFromStore, rtmsSessionKey, rtmsConfigFromEnv, runRtmsSession, startRtmsSession } from './rtms-session.js';
+import { isLegalSequence, type BotStatus } from './contracts.js';
 
 let failed = 0;
 const CFG_FIXTURE = { meetingUuid: 'u', streamId: 's', serverUrl: 'wss://x', clientId: 'c', clientSecret: 'k' };
@@ -74,7 +75,7 @@ const MEDIA = 'wss://x.zoom.us:443,srt://x.zoom.us:8801';
 
 function harness() {
   const made: FakeSocket[] = [];
-  const events: { status: string; reason?: string }[] = [];
+  const events: { status: BotStatus; reason?: string }[] = [];
   const ups: { final: boolean }[] = [];
   let activityClosed = false;
   const onSigterm: (() => void)[] = [];
@@ -157,7 +158,9 @@ console.log('\n=== a refused handshake fails, and still terminates ===');
   h.made[1]!.push({ msg_type: 4, status_code: 23, reason: 'STATUS_INVALID_MEDIA_AUDIO_DATA_OPT' });
   await h.run;
   const last = h.events[h.events.length - 1]!;
-  check('the terminal event is failed', last.status === 'failed', JSON.stringify(last));
+  check('a refused handshake leaves a record the server ACCEPTS, ending failed',
+    isLegalSequence(h.events.map((e) => e.status)) && last.status === 'failed',
+    h.events.map((e) => e.status).join(','));
   check('and names data_opt, not just "no audio"', /23|data_opt/i.test(last.reason ?? ''), last.reason);
   check('active was never claimed', !h.events.some((e) => e.status === 'active'),
     h.events.map((e) => e.status).join(','));
@@ -189,11 +192,11 @@ console.log('\n=== which platforms are captured by RTMS, not by a browser ===');
 
 console.log('\n=== a zoom spawn carrying no session refuses, it does not capture ===');
 {
-  const events: Array<{ status?: string; reason?: string }> = [];
+  const events: Array<{ status: BotStatus; reason?: string }> = [];
   let ran = 0;
   const bot = {
     inv: { connectionId: 'c1' },
-    lifecycle: { emit: async (e: { status?: string; reason?: string }) => { events.push(e); } },
+    lifecycle: { emit: async (e: { status: BotStatus; reason?: string }) => { events.push(e); } },
     recording: {},
     speakerActivity: { level: () => {}, close: async () => {} },
     runSession: () => { ran++; return Promise.resolve(); },
@@ -202,9 +205,90 @@ console.log('\n=== a zoom spawn carrying no session refuses, it does not capture
   const code = await startRtmsSession(null, bot);
   check('no session is ever opened', ran === 0);
   check('it exits 1', code === 1, String(code));
-  check('the terminal event is failed', events[events.length - 1]?.status === 'failed', JSON.stringify(events));
+  check('a spawn with no session leaves a record the server ACCEPTS, ending failed',
+    isLegalSequence(events.map((e) => e.status)) && events[events.length - 1]?.status === 'failed',
+    events.map((e) => e.status).join(','));
   check('and the reason names the missing session', /session/i.test(events[events.length - 1]?.reason ?? ''),
     events[events.length - 1]?.reason);
+}
+
+console.log('\n=== what the server ACCEPTS, not merely what we emitted ===');
+// `LIFECYCLE_TRANSITIONS` describes every step EXCEPT the one that was wrong: it is keyed by
+// `BotStatus`, so it says nothing about a record's FIRST event, which meeting-api pins to
+// `joining` alone (`LEGAL_TRANSITIONS`, `None: frozenset({BotStatus.JOINING})`). A test that
+// reads only the LAST event it emitted cannot tell an accepted ending from a `409`.
+{
+  check('a record that opens on anything but joining is refused',
+    !isLegalSequence(['failed']) && !isLegalSequence(['active']) && !isLegalSequence(['awaiting_admission']));
+  check('joining opens a record', isLegalSequence(['joining']));
+  check('joining → active → completed is the capture path',
+    isLegalSequence(['joining', 'active', 'completed']));
+  check('joining → failed is a give-up the server accepts', isLegalSequence(['joining', 'failed']));
+  check('nothing follows a terminal', !isLegalSequence(['joining', 'failed', 'active']));
+  check('a pod that emitted nothing is not a refusal', isLegalSequence([]));
+}
+
+console.log('\n=== the zoom path refuses an event the server would answer 409 ===');
+// `index.ts` hands the BROWSER path the orchestrator's guarded sink (`:331`) and this path the
+// RAW one (`:220`), so until the guard below nothing here checked that an event was one the
+// server accepts — which is exactly how a `failed`-from-nothing reached production.
+{
+  const events: Array<{ status: BotStatus }> = [];
+  const bot = {
+    inv: { connectionId: 'c1' },
+    lifecycle: { emit: async (e: { status: BotStatus }) => { events.push(e); } },
+    recording: {},
+    speakerActivity: { level: () => {}, close: async () => {} },
+    // A capture that opens on `active` — the shape the machine refuses.
+    runSession: (_cfg: unknown, deps: { emit: (s: string) => void }) => { deps.emit('active'); return Promise.resolve(); },
+  } as unknown as Parameters<typeof startRtmsSession>[1];
+
+  await startRtmsSession(CFG_FIXTURE, bot);
+  check('an opening active never reaches the server',
+    !events.some((e) => e.status === 'active'), events.map((e) => e.status).join(','));
+  check('and what did reach it is a record the server ACCEPTS',
+    isLegalSequence(events.map((e) => e.status)), events.map((e) => e.status).join(','));
+}
+
+console.log('\n=== every give-up STARTS at joining, or the server refuses it ===');
+// The server's state machine takes `joining` as a record's only legal first event
+// (`lifecycle/machine.py`: `None: frozenset({BotStatus.JOINING})`). `runRtmsSession` honours that;
+// the early exits here did not, so a pod that waited out its budget reported `failed` from
+// nothing and was answered `HTTP 409` five times, exited 1, and was read as a CRASH — meeting
+// 2065 on 2026-12-03 was given a second ten-minute pod for a meeting nobody ever started.
+// Assert the FIRST event, not the last: the last one was already `failed` while this was broken.
+{
+  const firstEventOf = async (bot: unknown, cfg: Parameters<typeof startRtmsSession>[0] = null) => {
+    const events: Array<{ status: BotStatus }> = [];
+    const b = bot as { lifecycle: { emit: (e: { status: BotStatus }) => Promise<void> } };
+    b.lifecycle = { emit: async (e: { status: BotStatus }) => { events.push(e); } };
+    const code = await startRtmsSession(cfg, bot as Parameters<typeof startRtmsSession>[1]);
+    return {
+      last: events[events.length - 1]?.status, code, events,
+      statuses: () => events.map((e) => e.status).join(',') || '(nothing emitted)',
+    };
+  };
+
+  const noSession = await firstEventOf({
+    inv: { connectionId: 'c1' },
+    recording: {},
+    speakerActivity: { level: () => {}, close: async () => {} },
+    runSession: () => Promise.resolve(),
+  });
+  check('a budget that runs out leaves a record the server ACCEPTS',
+    isLegalSequence(noSession.events.map((e) => e.status)), noSession.statuses());
+  check('and still ends failed', noSession.last === 'failed', noSession.statuses());
+  check('and still exits 1', noSession.code === 1, String(noSession.code));
+
+  const noSink = await firstEventOf({
+    inv: { connectionId: 'c1' },
+    speakerActivity: { level: () => {}, close: async () => {} },
+    runSession: () => Promise.resolve(),
+  }, CFG_FIXTURE);
+  check('a spawn with nowhere to put the audio leaves a record the server ACCEPTS',
+    isLegalSequence(noSink.events.map((e) => e.status)), noSink.statuses());
+  check('and still ends failed', noSink.last === 'failed', noSink.statuses());
+  check('and still exits 1', noSink.code === 1, String(noSink.code));
 }
 
 console.log('\n=== a pod spawned early WAITS for the session Zoom has not issued yet ===');
@@ -249,11 +333,11 @@ console.log('\n=== how long it waits is the LOBBY BUDGET the spawn already carri
 
 console.log('\n=== the waited-for session is captured, not refused ===');
 {
-  const events: Array<{ status?: string; reason?: string }> = [];
+  const events: Array<{ status: BotStatus; reason?: string }> = [];
   let ran = 0;
   const bot = {
     inv: { connectionId: 'c1' },
-    lifecycle: { emit: async (e: { status?: string; reason?: string }) => { events.push(e); } },
+    lifecycle: { emit: async (e: { status: BotStatus; reason?: string }) => { events.push(e); } },
     recording: {},
     speakerActivity: { level: () => {}, close: async () => {} },
     runSession: () => { ran++; return Promise.resolve(); },

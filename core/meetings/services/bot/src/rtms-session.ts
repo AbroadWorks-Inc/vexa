@@ -5,7 +5,7 @@
  * `index.ts` stays two lines — which matters: `index.ts` is shared with every platform and with
  * upstream, whose own RTMS lane (issue #706) would land in the same file.
  */
-import type { LifecycleEvent } from './contracts.js';
+import { assertLegalTransition, type BotStatus, type LifecycleEvent } from './contracts.js';
 import type { LifecycleSink } from './ports.js';
 import { redisSessionStoreFrom } from './adapters/rtms-session-store.js';
 import { createRtmsCapture, type RtmsActivity, type RtmsLifecycle, type RtmsSink } from './rtms-capture.js';
@@ -235,6 +235,28 @@ export async function startRtmsSession(
 ): Promise<number> {
   const connectionId = bot.inv.connectionId ?? '';
   let exitCode = 0;
+  // `index.ts` hands the browser path the orchestrator's guarded sink (`:331`) and this path the
+  // RAW one (`:220`), so this is the only thing standing between a Zoom pod and an event the
+  // server answers `409`. Logged, never thrown: an illegal event is OUR bug, and losing a
+  // recorded meeting to it would be the worse of the two outcomes.
+  let sent: BotStatus | undefined;
+  const emit = async (e: LifecycleEvent): Promise<void> => {
+    assertLegalTransition(sent, e.status);
+    sent = e.status;
+    await bot.lifecycle.emit(e);
+  };
+  // `joining` FIRST, even to give up: the server's machine takes it as a record's ONLY legal
+  // first event (`lifecycle/machine.py`, `None: frozenset({BotStatus.JOINING})`). Reporting
+  // `failed` from nothing is answered `409`, so the pod exits 1 with its ending unrecorded, the
+  // runtime reads a crash, and a replacement pod is spawned to wait out another whole budget.
+  const refuse = async (reason: string): Promise<number> => {
+    await emit({ connection_id: connectionId, status: 'joining' });
+    await emit({
+      connection_id: connectionId, status: 'failed', failure_stage: 'requested',
+      completion_reason: 'validation_error', reason, exit_code: 1,
+    });
+    return 1;
+  };
   const session = cfg ?? (bot.awaitSession
     ? await bot.awaitSession()
     : await waitForStoredSession(bot.inv, bot.meetingId, process.env));
@@ -242,21 +264,12 @@ export async function startRtmsSession(
     // The session never came: the meeting was never started, or Zoom never rang. END here, never
     // fall back to the browser path — Zoom streams this meeting to us already, and a browser bot
     // in the room would be a second recording Zoom refuses anyway.
-    await bot.lifecycle.emit({
-      connection_id: connectionId, status: 'failed', failure_stage: 'requested',
-      completion_reason: 'validation_error', reason: 'no Zoom RTMS session for this spawn',
-      exit_code: 1,
-    });
-    return 1;
+    return refuse('no Zoom RTMS session for this spawn');
   }
   if (!bot.recording) {
     // Without a recording sink there is nowhere to put the audio, and a capture that runs with
     // nowhere to put it is the silent-success shape this whole design avoids.
-    await bot.lifecycle.emit({
-      connection_id: connectionId, status: 'failed', failure_stage: 'requested',
-      completion_reason: 'validation_error', reason: 'RTMS requires recordingEnabled', exit_code: 1,
-    });
-    return 1;
+    return refuse('RTMS requires recordingEnabled');
   }
   const sink = bot.recording;
 
@@ -275,7 +288,7 @@ export async function startRtmsSession(
         exitCode = 1;
         Object.assign(e, { completion_reason: 'join_failure', failure_stage: 'active', reason, exit_code: 1 });
       }
-      void bot.lifecycle.emit(e);
+      void emit(e).catch((err) => console.error(`[bot] lifecycle.v1 not sent: ${String(err)}`));
     },
     onStopSignal: (handler) => {
       process.once('SIGTERM', handler);

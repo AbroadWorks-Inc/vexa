@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createOrchestrator, CONTROL_PLANE_UNREACHABLE, CONTROL_PLANE_UNREACHABLE_EXIT, CONTROL_PLANE_REACH_DEADLINE_MS, type MeetingResult } from './orchestrator.js';
 import { createLivePipeline } from './pipeline.js';
-import { canTransition, type Act, type BotStatus, type LifecycleEvent, type TranscriptSegment } from './contracts.js';
+import { isLegalSequence, type Act, type BotStatus, type LifecycleEvent, type TranscriptSegment } from './contracts.js';
 import type { ActsSource, JoinDriver, JoinOutcome, LifecycleSink, TranscriptSink, PrimaryReachability } from './ports.js';
 import type { Invocation } from './config.js';
 import { noopAloneness, controlledAloneness, noopPipeline, noopActs } from './test-doubles.js';
@@ -73,7 +73,7 @@ const lobbyBlockingJoin = () => {
 
 const seq = (e: LifecycleEvent[]) => e.map((x) => x.status);
 const last = (e: LifecycleEvent[]) => e[e.length - 1];
-const allLegal = (s: BotStatus[]) => s.every((st, i) => i === 0 || st === s[i - 1] || canTransition(s[i - 1], st));
+const allLegal = isLegalSequence;   // the ONE rule, opening edge included (contracts.ts)
 const allConform = (e: LifecycleEvent[]) => e.every((ev) => validateLifecycle(ev));
 
 async function main(): Promise<void> {
