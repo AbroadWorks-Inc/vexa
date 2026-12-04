@@ -164,6 +164,13 @@
    "targets": ["helm"]
   },
   {
+   "key": "BOT_RECORDING_NOTICE",
+   "class": "defaulted",
+   "default": "(unset — the bot's built-in notice)",
+   "description": "the recording notice the bot posts in meeting chat (Google Meet, Teams, Jitsi, LiveKit); forwarded to spawned bots when set",
+   "targets": ["helm"]
+  },
+  {
    "key": "BOT_SPEAKER_MIN_AUDIO_SEC",
    "class": "defaulted",
    "default": "(unset — bot default)",

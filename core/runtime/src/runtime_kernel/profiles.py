@@ -143,6 +143,7 @@ def default_registry() -> ProfileRegistry:
             "BOT_SPEAKER_MAX_BUFFER_SEC",
             "BOT_SPEAKER_IDLE_TIMEOUT_SEC",
             "BOT_IGNORED_PARTICIPANTS",
+            "BOT_RECORDING_NOTICE",
             # Zoom RTMS signs its handshake with the Marketplace app's App Credentials
             # (HMAC-SHA256 over "<client_id>,<meeting_uuid>,<rtms_stream_id>"). They reach the
             # runtime from `aw-bots-secrets` and ride down to each bot pod here, so rotating them

@@ -225,6 +225,21 @@ export const teamsNameInputSelectors: string[] = [
 ];
 
 // Primary hangup button selector (most reliable)
+// Chat, for the recording notice (chat.ts). NOT YET CONFIRMED on a live Teams page: the
+// meeting toolbar's Chat button is the one control older builds of this bot used; the
+// composer is Teams' rich-text editor. chat.ts logs which entry matched, or that none did.
+export const teamsChatOpenButtonSelectors: string[] = [
+  'button[id="chat-button"]',
+  'button[aria-label="Chat"]',
+  'button[aria-label*="Chat"]:not([disabled])',
+];
+
+export const teamsChatComposerSelectors: string[] = [
+  '[data-tid="ckeditor"][contenteditable="true"]',
+  'div[role="textbox"][contenteditable="true"][aria-label*="message" i]',
+  '[contenteditable="true"][aria-label*="message" i]',
+];
+
 export const teamsPrimaryHangupButtonSelector = '#hangup-button';
 
 // Teams comprehensive leave matchers (stateless — covers all scenarios).

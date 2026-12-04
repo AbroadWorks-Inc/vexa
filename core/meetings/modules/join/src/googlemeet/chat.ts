@@ -8,14 +8,13 @@
  */
 import { Page } from "playwright";
 import { log } from "../_host";
-import { RECORDING_NOTICE } from "../shared/recording-notice";
+import { recordingNotice } from "../shared/recording-notice";
 import {
   googleChatComposerSelectors,
   googleChatOpenButtonSelectors,
   googleChatSendButtonSelectors,
 } from "./selectors";
 
-export const MEET_RECORDING_NOTICE = RECORDING_NOTICE;
 
 export type GoogleMeetChatSendArgs = {
   text: string;
@@ -106,7 +105,7 @@ export async function googleMeetChatSend(
 
 export async function postGoogleMeetRecordingNotice(
   page: Page,
-  text: string = MEET_RECORDING_NOTICE,
+  text: string = recordingNotice(),
 ): Promise<boolean> {
   const result = await page.evaluate(googleMeetChatSend, {
     text,

@@ -12,9 +12,9 @@ import { JSDOM } from "jsdom";
 import {
   announceGoogleMeetAdmission,
   googleMeetChatSend,
-  MEET_RECORDING_NOTICE,
   postGoogleMeetRecordingNotice,
 } from "./chat";
+import { RECORDING_NOTICE as MEET_RECORDING_NOTICE } from "../shared/recording-notice";
 import {
   googleChatComposerSelectors,
   googleChatOpenButtonSelectors,

@@ -2,7 +2,7 @@ import { readFileSync } from "fs";
 import { Page } from "playwright";
 import { log, callAwaitingAdmissionCallback, BotConfig } from "../_host";
 import { AdmissionError } from "../shared/admission";
-import { RECORDING_NOTICE } from "../shared/recording-notice";
+import { recordingNotice } from "../shared/recording-notice";
 import { knockUntilAdmitted, parseLivekitUrl } from "./knock";
 
 /**
@@ -71,7 +71,7 @@ export async function joinLivekitMeeting(
 /** Post the recording notice into the meeting's chat, now and to each later joiner. Never throws. */
 export async function announceLivekitAdmission(page: Page): Promise<void> {
   try {
-    const posted = await page.evaluate((text) => (window as any).VexaLivekit.announce(text) as Promise<boolean>, RECORDING_NOTICE);
+    const posted = await page.evaluate((text) => (window as any).VexaLivekit.announce(text) as Promise<boolean>, recordingNotice());
     log(posted ? "[LiveKit] Recording notice posted in chat" : "[LiveKit] Recording notice NOT posted in chat");
   } catch (e: any) {
     log(`[LiveKit] Recording notice NOT posted in chat: ${e?.message ?? e}`);

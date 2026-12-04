@@ -327,6 +327,10 @@ runtime:
   # bot in an empty meeting. Use each bot's full display prefix: a short fragment such as "ai" also
   # matches people. Set it in a values file — `--set` splits on commas. Empty ignores nobody.
   ignoredParticipants: ""
+  # The recording notice the bot posts in meeting chat (Google Meet, Teams, Jitsi, LiveKit). Empty
+  # uses the bot's built-in text. Changing it needs a helm upgrade, no image build; bots started
+  # after the upgrade post the new text.
+  recordingNotice: ""
   resources:
     requests: { cpu: 50m, memory: 256Mi }
     limits:   { cpu: 500m, memory: 768Mi }

@@ -247,3 +247,17 @@ def test_command_overrides_ignore_blank_env(monkeypatch):
     reg = apply_command_overrides(default_registry())
     assert reg.resolve("meeting-bot").command is None  # image ENTRYPOINT is authoritative (#675)
     assert reg.resolve("agent").command == ["python", "-m", "worker"]
+
+
+def test_meeting_bot_forwards_recording_notice(monkeypatch):
+    # The chat notice's wording reaches every bot pod, so it changes with a Helm value and a
+    # runtime restart, never a bot image build. Commas and quotes travel untouched.
+    text = "Olanote is recording this meeting. See https://olamee.com/legal?tab=privacy, ask the host."
+    monkeypatch.setenv("BOT_RECORDING_NOTICE", text)
+    assert default_registry().get("meeting-bot").base_env["BOT_RECORDING_NOTICE"] == text
+
+
+def test_meeting_bot_omits_a_blank_recording_notice(monkeypatch):
+    # Blank is not a notice: the bot then posts its built-in text.
+    monkeypatch.setenv("BOT_RECORDING_NOTICE", "   ")
+    assert "BOT_RECORDING_NOTICE" not in default_registry().get("meeting-bot").base_env
