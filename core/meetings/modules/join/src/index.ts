@@ -161,14 +161,16 @@ export async function joinMeeting(page: Page, opts: JoinOptions): Promise<JoinRe
 
   // Meet, Teams, Jitsi and LiveKit post the recording notice in chat. Zoom does not: it is
   // captured through RTMS, with no page in the meeting. Every announce function swallows its errors.
+  // Teams and Jitsi are not awaited: audio capture starts only after this returns, and their
+  // notice can take seconds.
   if (admitted && platform === "google_meet") {
     await announceGoogleMeetAdmission(page);
   }
   if (admitted && platform === "teams") {
-    await announceTeamsAdmission(page);
+    void announceTeamsAdmission(page);
   }
   if (admitted && platform === "jitsi") {
-    await announceJitsiAdmission(page);
+    void announceJitsiAdmission(page);
   }
   if (admitted && platform === "livekit") {
     await announceLivekitAdmission(page);

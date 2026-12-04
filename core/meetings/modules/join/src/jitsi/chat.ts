@@ -3,36 +3,48 @@
  *
  * Sent through the conference's own `sendTextMessage` (lib-jitsi-meet), the same call
  * jitsi-capture's sendJitsiChatMessage makes: no chat panel or selectors are involved.
- * Jitsi echoes a sent message into its chat state, so finding it there confirms the send.
+ * The bot's own message comes back from the server into Jitsi's chat state (messageType
+ * 'local', see jitsi-capture/jitsi-chat.ts), so it is looked for there after a short wait.
  * A missing API is reported and does not fail the join.
  */
 import type { Page } from "playwright";
 import { log } from "../_host";
 import { recordingNotice } from "../shared/recording-notice";
 
-export type JitsiChatSendResult = "confirmed" | "unconfirmed" | "no api";
-
 // Runs INSIDE the page via page.evaluate. Self-contained: `APP` and `text` only.
-export function jitsiChatSend(text: string): JitsiChatSendResult {
+export function jitsiChatSend(text: string): "sent" | "no api" {
   try {
-    const app = (globalThis as any).APP;
-    const room = app?.conference?._room;
+    const room = (globalThis as any).APP?.conference?._room;
     if (!room?.sendTextMessage) return "no api";
     room.sendTextMessage(text);
-    const msgs = app?.store?.getState?.()?.["features/chat"]?.messages;
-    return Array.isArray(msgs) && msgs.some((m: any) => m?.message === text) ? "confirmed" : "unconfirmed";
+    return "sent";
   } catch {
     return "no api";
   }
 }
 
-export async function postJitsiRecordingNotice(page: Page, text: string = recordingNotice()): Promise<boolean> {
-  const result = (await page.evaluate(jitsiChatSend, text)) as JitsiChatSendResult;
-  if (result === "no api") {
+// Runs INSIDE the page via page.evaluate. True once the message is in Jitsi's chat state.
+export function jitsiChatSeen(text: string): boolean {
+  try {
+    const msgs = (globalThis as any).APP?.store?.getState?.()?.["features/chat"]?.messages;
+    return Array.isArray(msgs) && msgs.some((m: any) => m?.message === text);
+  } catch {
+    return false;
+  }
+}
+
+export async function postJitsiRecordingNotice(
+  page: Page,
+  text: string = recordingNotice(),
+  confirmWaitMs = 1500,
+): Promise<boolean> {
+  if ((await page.evaluate(jitsiChatSend, text)) !== "sent") {
     log("[chat] Jitsi recording notice was not posted: no conference chat API");
     return false;
   }
-  log(`[chat] posted Jitsi recording notice (${result})`);
+  await page.waitForTimeout(confirmWaitMs);
+  const seen = await page.evaluate(jitsiChatSeen, text);
+  log(`[chat] posted Jitsi recording notice (${seen ? "confirmed" : "unconfirmed"})`);
   return true;
 }
 

@@ -92,8 +92,9 @@ function fakePage(opts: { hasButton?: boolean; boxOpen?: boolean; acceptsText?: 
   console.log("\n=== wiring: index.ts posts the notice after a Teams admission ===");
   {
     const src = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
-    check("calls announceTeamsAdmission when admitted on teams",
-      /if \(admitted && platform === "teams"\) \{\s*await announceTeamsAdmission\(page\);/.test(src), true);
+    // Started without waiting: audio capture begins only after joinMeeting returns.
+    check("starts announceTeamsAdmission, without waiting, when admitted on teams",
+      /if \(admitted && platform === "teams"\) \{\s*void announceTeamsAdmission\(page\);/.test(src), true);
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

@@ -1,14 +1,15 @@
 /**
  * Jitsi recording-notice chat post.
  *
- * Drives jitsiChatSend — the function page.evaluate serializes into the page — against a
- * fake `APP` global, and postJitsiRecordingNotice against a fake page. No browser.
+ * jitsiChatSend and jitsiChatSeen run inside the page via page.evaluate; here they run against a
+ * fake `APP` global whose server echo — our own message coming back into Jitsi's chat state as a
+ * 'local' message — arrives only when time passes, as it does live. No browser.
  *
  * Run: npx tsx src/jitsi/chat.test.ts
  */
 
 import { readFileSync } from "fs";
-import { announceJitsiAdmission, jitsiChatSend, postJitsiRecordingNotice } from "./chat";
+import { announceJitsiAdmission, jitsiChatSeen, jitsiChatSend, postJitsiRecordingNotice } from "./chat";
 import { RECORDING_NOTICE } from "../shared/recording-notice";
 
 let passed = 0, failed = 0;
@@ -17,35 +18,30 @@ function check(name: string, actual: unknown, expected: unknown) {
   else { console.log(`  \x1b[31mFAIL\x1b[0m  ${name} (expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)})`); failed++; }
 }
 
-/** A fake Jitsi app: sendTextMessage records the text and, like Jitsi, echoes it into the chat state. */
-function fakeApp(opts: { echo?: boolean; store?: boolean } = {}) {
-  const { echo = true, store = true } = opts;
+/** A fake Jitsi: a sent message reaches the chat state only on the next tick of time. */
+function fakeJitsi(opts: { echo?: boolean } = {}) {
+  const { echo = true } = opts;
   const sent: string[] = [];
-  const messages: Array<{ message: string }> = [];
+  const pending: string[] = [];
+  const messages: Array<{ message: string; messageType: string }> = [];
   (globalThis as any).APP = {
-    conference: { _room: { sendTextMessage: (t: string) => { sent.push(t); if (echo) messages.push({ message: t }); } } },
-    ...(store ? { store: { getState: () => ({ "features/chat": { messages } }) } } : {}),
+    conference: { _room: { sendTextMessage: (t: string) => { sent.push(t); if (echo) pending.push(t); } } },
+    store: { getState: () => ({ "features/chat": { messages } }) },
   };
-  return { sent };
+  const page = {
+    evaluate: async (f: any, arg: string) => f(arg),
+    waitForTimeout: async () => { for (const t of pending.splice(0)) messages.push({ message: t, messageType: "local" }); },
+  } as any;
+  return { sent, page };
 }
 
-const pageRunning = (fn: (t: string) => unknown) => ({ evaluate: async (f: any, arg: string) => f(arg), waitForTimeout: async () => {} }) as any;
-
 (async () => {
-  console.log("\n=== in the page: send through Jitsi's own API, confirm from its chat state ===");
+  console.log("\n=== in the page: send through Jitsi's own API ===");
   {
-    const { sent } = fakeApp();
-    const r = jitsiChatSend(RECORDING_NOTICE);
+    const { sent } = fakeJitsi();
+    check("sent", jitsiChatSend(RECORDING_NOTICE), "sent");
     check("sent once, the shared notice", sent.length === 1 && sent[0] === RECORDING_NOTICE, true);
-    check("confirmed in the chat state", r, "confirmed");
-  }
-  {
-    fakeApp({ echo: false });
-    check("sent but not seen in the chat state -> unconfirmed", jitsiChatSend(RECORDING_NOTICE), "unconfirmed");
-  }
-  {
-    fakeApp({ store: false });
-    check("no chat state to read -> unconfirmed, still sent", jitsiChatSend(RECORDING_NOTICE), "unconfirmed");
+    check("not yet in the chat state at the moment of sending", jitsiChatSeen(RECORDING_NOTICE), false);
   }
   {
     (globalThis as any).APP = undefined;
@@ -55,19 +51,29 @@ const pageRunning = (fn: (t: string) => unknown) => ({ evaluate: async (f: any, 
     (globalThis as any).APP = { conference: { _room: { sendTextMessage: () => { throw new Error("not joined"); } } } };
     check("API throws -> not sent, no throw", jitsiChatSend(RECORDING_NOTICE), "no api");
   }
-
-  console.log("\n=== from the bot: report the outcome, never throw ===");
-  {
-    fakeApp();
-    check("confirmed -> posted", await postJitsiRecordingNotice(pageRunning(jitsiChatSend)), true);
-  }
-  {
-    fakeApp({ echo: false });
-    check("unconfirmed -> still reported as sent", await postJitsiRecordingNotice(pageRunning(jitsiChatSend)), true);
-  }
   {
     (globalThis as any).APP = undefined;
-    check("no API -> not posted", await postJitsiRecordingNotice(pageRunning(jitsiChatSend)), false);
+    check("no chat state -> not seen, no throw", jitsiChatSeen(RECORDING_NOTICE), false);
+  }
+
+  console.log("\n=== from the bot: confirm only after the echo has had time to arrive ===");
+  {
+    const { page } = fakeJitsi();
+    const logs: string[] = [];
+    const orig = console.log; console.log = (m: string) => { logs.push(String(m)); };
+    const ok = await postJitsiRecordingNotice(page, RECORDING_NOTICE, 0);
+    console.log = orig;
+    check("posted", ok, true);
+    check("logged as confirmed (echo arrived during the wait)", logs.some((l) => l.includes("posted Jitsi recording notice (confirmed)")), true);
+  }
+  {
+    const { page } = fakeJitsi({ echo: false });
+    check("never echoed -> still posted (sent), logged unconfirmed", await postJitsiRecordingNotice(page, RECORDING_NOTICE, 0), true);
+  }
+  {
+    const { page } = fakeJitsi();
+    (globalThis as any).APP = undefined;
+    check("no API -> not posted", await postJitsiRecordingNotice(page, RECORDING_NOTICE, 0), false);
   }
   {
     const broken = { evaluate: async () => { throw new Error("page closed"); } } as any;
@@ -76,11 +82,11 @@ const pageRunning = (fn: (t: string) => unknown) => ({ evaluate: async (f: any, 
     check("announceJitsiAdmission swallows a page error", threw, false);
   }
 
-  console.log("\n=== wiring: index.ts posts the notice after a Jitsi admission ===");
+  console.log("\n=== wiring: index.ts starts the notice after a Jitsi admission, without waiting ===");
   {
     const src = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
-    check("calls announceJitsiAdmission when admitted on jitsi",
-      /if \(admitted && platform === "jitsi"\) \{\s*await announceJitsiAdmission\(page\);/.test(src), true);
+    check("starts announceJitsiAdmission, without waiting, when admitted on jitsi",
+      /if \(admitted && platform === "jitsi"\) \{\s*void announceJitsiAdmission\(page\);/.test(src), true);
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);
