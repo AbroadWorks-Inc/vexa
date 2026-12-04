@@ -17,6 +17,7 @@ import { joinMicrosoftTeams } from "./msteams/join";
 import { waitForTeamsMeetingAdmission, checkForTeamsAdmissionSilent } from "./msteams/admission";
 import { prepareForRecording as prepareForTeamsRecording, leaveMicrosoftTeams } from "./msteams/leave";
 import { startTeamsRemovalMonitor } from "./msteams/removal";
+import { announceTeamsAdmission } from "./msteams/chat";
 import { joinZoomMeeting, buildZoomWebClientUrl } from "./zoom/join";
 import { waitForZoomMeetingAdmission, checkForZoomAdmissionSilent } from "./zoom/admission";
 import { leaveZoomMeeting, dismissZoomPopups } from "./zoom/leave";
@@ -27,6 +28,7 @@ import { joinJitsiMeeting, buildJitsiMeetingUrl } from "./jitsi/join";
 import { waitForJitsiMeetingAdmission, checkForJitsiAdmissionSilent } from "./jitsi/admission";
 import { leaveJitsiMeeting } from "./jitsi/leave";
 import { startJitsiRemovalMonitor } from "./jitsi/removal";
+import { announceJitsiAdmission } from "./jitsi/chat";
 import { joinLivekitMeeting, announceLivekitAdmission } from "./livekit/join";
 import { leaveLivekitMeeting } from "./livekit/leave";
 import { startLivekitRemovalMonitor } from "./livekit/removal";
@@ -157,10 +159,16 @@ export async function joinMeeting(page: Page, opts: JoinOptions): Promise<JoinRe
     );
   }
 
-  // Meet and LiveKit post the recording notice in chat. Teams, Zoom, and Jitsi do not.
-  // Both announce functions swallow their own errors.
+  // Meet, Teams, Jitsi and LiveKit post the recording notice in chat. Zoom does not: it is
+  // captured through RTMS, with no page in the meeting. Every announce function swallows its errors.
   if (admitted && platform === "google_meet") {
     await announceGoogleMeetAdmission(page);
+  }
+  if (admitted && platform === "teams") {
+    await announceTeamsAdmission(page);
+  }
+  if (admitted && platform === "jitsi") {
+    await announceJitsiAdmission(page);
   }
   if (admitted && platform === "livekit") {
     await announceLivekitAdmission(page);
