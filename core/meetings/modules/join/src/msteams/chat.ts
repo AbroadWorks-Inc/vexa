@@ -21,48 +21,71 @@ async function firstVisible(page: Page, selectors: string[]): Promise<{ el: Loca
   return null;
 }
 
+// Runs inside the page. Toolbar buttons only, so no participant name is ever logged.
+export function teamsToolbarLabels(): string[] {
+  return Array.from(document.querySelectorAll('[role="toolbar"] button'))
+    .slice(0, 15)
+    .map((b) => {
+      const label = (b.getAttribute("aria-label") || b.textContent || "").trim().slice(0, 40);
+      const id = b.getAttribute("data-tid") || b.id;
+      return id ? `${label} (${id})` : label;
+    });
+}
+
 export async function postTeamsRecordingNotice(
   page: Page,
   text: string = recordingNotice(),
-  openWaitMs = 5000,
+  // Teams counts the bot admitted when the Leave button shows; Chat is drawn seconds later.
+  { findWaitMs = 30_000, openWaitMs = 5_000, pollMs = 1_000 } = {},
 ): Promise<boolean> {
-  let box = await firstVisible(page, teamsChatComposerSelectors);
+  let box: { el: Locator; sel: string } | null = null;
+  let button: { el: Locator; sel: string } | null = null;
+  for (let left = Math.max(1, Math.ceil(findWaitMs / pollMs)); ; ) {
+    box = await firstVisible(page, teamsChatComposerSelectors);
+    if (!box) button = await firstVisible(page, teamsChatOpenButtonSelectors);
+    if (box || button || --left <= 0) break;
+    await page.waitForTimeout(pollMs);
+  }
+  if (!box && !button) {
+    const toolbar = await page.evaluate(teamsToolbarLabels).catch(() => [] as string[]);
+    log(`[chat] Teams recording notice was not posted: no chat control after ${findWaitMs / 1000}s (toolbar: ${toolbar.join(" | ") || "none"})`);
+    return false;
+  }
   let opened: Locator | null = null;
-  if (!box) {
-    const button = await firstVisible(page, teamsChatOpenButtonSelectors);
-    if (!button) {
-      log("[chat] Teams recording notice was not posted: no chat control");
-      return false;
-    }
-    await button.el.click();
-    opened = button.el;
-    for (const end = Date.now() + openWaitMs; ;) {
-      box = await firstVisible(page, teamsChatComposerSelectors);
-      if (box || Date.now() >= end) break;
-      await page.waitForTimeout(250);
-    }
+  try {
     if (!box) {
-      log(`[chat] Teams recording notice was not posted: chat panel did not open (button ${button.sel})`);
+      const control = button!; // set: the check above returned when both were missing
+      await control.el.click();
+      opened = control.el;
+      for (const end = Date.now() + openWaitMs; ;) {
+        box = await firstVisible(page, teamsChatComposerSelectors);
+        if (box || Date.now() >= end) break;
+        await page.waitForTimeout(250);
+      }
+      if (!box) {
+        log(`[chat] Teams recording notice was not posted: chat panel did not open (button ${control.sel})`);
+        return false;
+      }
+    }
+
+    await box.el.click();
+    await page.keyboard.insertText(text);
+    if (!(await box.el.innerText()).trim()) {
+      log(`[chat] Teams recording notice was not posted: the chat box did not take the text (${box.sel})`);
       return false;
     }
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(1000);
+    if ((await box.el.innerText()).trim()) {
+      log(`[chat] Teams recording notice was not posted: Enter did not send it (${box.sel})`);
+      return false;
+    }
+    log(`[chat] posted Teams recording notice (${box.sel})`);
+    return true;
+  } finally {
+    // Close the panel only if we opened it, posted or not, so the bot's view is left as it was.
+    if (opened) await opened.click().catch(() => {});
   }
-
-  await box.el.click();
-  await page.keyboard.insertText(text);
-  if (!(await box.el.innerText()).trim()) {
-    log(`[chat] Teams recording notice was not posted: the chat box did not take the text (${box.sel})`);
-    return false;
-  }
-  await page.keyboard.press("Enter");
-  await page.waitForTimeout(1000);
-  if ((await box.el.innerText()).trim()) {
-    log(`[chat] Teams recording notice was not posted: Enter did not send it (${box.sel})`);
-    return false;
-  }
-  log(`[chat] posted Teams recording notice (${box.sel})`);
-  // Close the panel only if we opened it, so the meeting view is left as it was.
-  if (opened) await opened.click().catch(() => {});
-  return true;
 }
 
 // Called only after Teams admission. Never throws: the bot is already in the meeting,
