@@ -26,7 +26,7 @@ const pcm = (ms: number, v = 1000): Buffer => {
   return b;
 };
 
-interface Up { kind: 'master' | number; seq: number; isFinal: boolean; bytes: number; identity?: Record<string, unknown> }
+interface Up { kind: 'master' | number; seq: number; isFinal: boolean; bytes: number; data: Buffer; identity?: Record<string, unknown> }
 function harness(opts: { masterUploadThrows?: boolean } = {}) {
   const ups: Up[] = [];
   const levels: { ch: number; rms: number; name: string; ts: number }[] = [];
@@ -36,10 +36,11 @@ function harness(opts: { masterUploadThrows?: boolean } = {}) {
     sink: {
       chunk: (_k, seq, isFinal, _f, bytes) => {
         if (opts.masterUploadThrows) throw new Error('404 no MeetingSession');
-        ups.push({ kind: 'master', seq, isFinal, bytes: bytes.length });
+        ups.push({ kind: 'master', seq, isFinal, bytes: bytes.length, data: Buffer.from(bytes) });
       },
       channelChunk: (ch, seq, isFinal, _f, bytes, identity) => {
-        ups.push({ kind: ch, seq, isFinal, bytes: bytes.length, identity: identity as Record<string, unknown> });
+        ups.push({ kind: ch, seq, isFinal, bytes: bytes.length, data: Buffer.from(bytes),
+          identity: identity as Record<string, unknown> });
       },
     },
     activity: {
@@ -185,6 +186,38 @@ console.log('\n=== audio arriving after finish is ignored, never uploaded late =
   // reported done. A late packet must not reach either.
   check('a late packet writes no activity line', h.levels.length === levelsAfter,
     `${h.levels.length} vs ${levelsAfter}`);
+}
+
+console.log('\n=== with ONE speaker, the master IS that speaker — a rewound packet is not summed twice ===');
+{
+  // Zoom re-sends a packet whose timestamp RÉWINDS to a moment already written. The channel lane
+  // drops it (`rtms-streams.ts`: "Rewinding would overwrite real audio with a stale copy"). The
+  // mixer ADDS, so without the same guard it sums a speaker onto himself — the audio the portal
+  // plays is distorted while the per-speaker channel, and so the transcript, stays clean.
+  //
+  // One speaker means the mix has nothing to mix: master must equal channel 0, sample for sample.
+  // Measured on real meetings before the fix: master peak 31091 against channel 0's 16433.
+  const h = harness();
+  h.capture.start();
+  h.capture.onAudio(1, 'Ann', 1000, pcm(20, 1000));
+  h.capture.onAudio(1, 'Ann', 1020, pcm(20, 1000));
+  h.capture.onAudio(1, 'Ann', 1000, pcm(20, 1000)); // the rewind: this moment is already written
+  h.capture.flush();
+
+  const master = h.ups.find((u) => u.kind === 'master')!;
+  const ch0 = h.ups.find((u) => u.kind === 0)!;
+  // Compare the PCM, not the 44-byte WAV header.
+  const mp = master.data.subarray(44);
+  const cp = ch0.data.subarray(44);
+  check('the master is the same length as the one channel', mp.length === cp.length,
+    `master ${mp.length} vs channel ${cp.length}`);
+  check('the master is that channel, sample for sample', mp.equals(cp),
+    `master[0]=${mp.readInt16LE(0)} channel[0]=${cp.readInt16LE(0)}`);
+
+  // The positive control: delete the guard in `rtms-capture.ts` and this is what goes red first.
+  let peak = 0;
+  for (let i = 0; i + 1 < mp.length; i += 2) peak = Math.max(peak, Math.abs(mp.readInt16LE(i)));
+  check('no sample is louder than the speaker ever was', peak === 1000, `peak ${peak}`);
 }
 
 if (failed) { console.error(`\n❌ rtms-capture: ${failed} check(s) FAILED.`); process.exit(1); }

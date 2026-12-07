@@ -127,8 +127,10 @@ export function createRtmsCapture(deps: { sink: RtmsSink; activity: RtmsActivity
       if (finished) return;              // a packet in flight when we stopped is not a new recording
       packets++;
       roster.heard(userId, name);
-      streams.packet(userId, name, ts, pcm);
-      mix.packet(ts, pcm);
+      // The mix takes only what the channel accepted. A packet whose timestamp rewinds names a
+      // moment already written: the channel drops it, and the mix ADDS, so mixing it anyway sums
+      // a speaker onto himself and distorts the audio the portal plays.
+      if (streams.packet(userId, name, ts, pcm)) mix.packet(ts, pcm);
       deps.activity.level(numbering.numberFor(userId), rmsOfInt16(pcm), pcm.length / BYTES_PER_MS, ts,
         roster.nameFor(userId) ?? name, 'channel');
     },
