@@ -201,7 +201,7 @@ console.log('\n=== with ONE speaker, the master IS that speaker — a rewound pa
   h.capture.start();
   h.capture.onAudio(1, 'Ann', 1000, pcm(20, 1000));
   h.capture.onAudio(1, 'Ann', 1020, pcm(20, 1000));
-  h.capture.onAudio(1, 'Ann', 1000, pcm(20, 1000)); // the rewind: this moment is already written
+  h.capture.onAudio(1, 'Ann', 500, pcm(20, 1000)); // a stale copy of a moment already written
   h.capture.flush();
 
   const master = h.ups.find((u) => u.kind === 'master')!;
