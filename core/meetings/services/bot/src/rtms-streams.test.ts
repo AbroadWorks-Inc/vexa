@@ -95,17 +95,53 @@ console.log('\n=== the origin is the first packet — it feeds offset_s and must
   check('the name rides along, for channels/index.json', st.name === 'Ann', st.name);
 }
 
-console.log('\n=== out of order and duplicates never rewind the clock ===');
+console.log('\n=== a stale copy never rewinds the clock ===');
 {
   const c = collector();
   const s = createStreamSet(c.write);
   s.packet(1, 'Ann', 1000, pcm(20));
   s.packet(1, 'Ann', 1020, pcm(20));
-  s.packet(1, 'Ann', 1000, pcm(20));        // a repeat of an already-written moment
-  check('the late packet is dropped, not written', c.bytes(1) === 40 * BYTES_PER_MS, String(c.bytes(1)));
+  check('a placed packet says where it landed, so the mix can follow',
+    s.packet(1, 'Ann', 1040, pcm(20)) === 1040, String(s.packet(1, 'Ann', 1060, pcm(20))));
+  const stale = s.packet(1, 'Ann', 500, pcm(20));   // far behind: a copy of a moment already written
+  check('a stale packet is dropped, not written', c.bytes(1) === 80 * BYTES_PER_MS, String(c.bytes(1)));
+  check('and it tells the mix nothing was placed', stale === null, String(stale));
   check('the drop is counted, not swallowed', s.stats()[0]!.dropped === 1, String(s.stats()[0]!.dropped));
-  s.packet(1, 'Ann', 1040, pcm(20));
-  check('the stream carries on correctly afterwards', c.bytes(1) === 60 * BYTES_PER_MS, String(c.bytes(1)));
+  s.packet(1, 'Ann', 1080, pcm(20));
+  check('the stream carries on correctly afterwards', c.bytes(1) === 100 * BYTES_PER_MS, String(c.bytes(1)));
+}
+
+console.log('\n=== the line between a wobbling clock and a mute ===');
+{
+  const a = collector(); const sa = createStreamSet(a.write);
+  sa.packet(1, 'Ann', 1000, pcm(20));
+  sa.packet(1, 'Ann', 1119, pcm(20));       // 99 ms past the clock: still inside the wobble
+  check('a 99 ms step adds no silence', a.bytes(1) === 40 * BYTES_PER_MS, String(a.bytes(1)));
+  const b = collector(); const sb = createStreamSet(b.write);
+  sb.packet(1, 'Ann', 1000, pcm(20));
+  sb.packet(1, 'Ann', 1120, pcm(20));       // 100 ms: a mute, and the silence is owed
+  check('a 100 ms step is restored as silence', b.bytes(1) === (20 + 100 + 20) * BYTES_PER_MS,
+    String(b.bytes(1)));
+}
+
+console.log('\n=== a millisecond clock that wobbles is not a mute ===');
+{
+  // Measured on meeting 2171 (2026-12-07, 4 minutes, one speaker): Zoom stamps every packet in
+  // whole milliseconds, and those stamps wobble 1-4 ms either side of the true 20 ms cadence.
+  // Acting on the wobble inserted silence 9,809 times and threw away 1,487 packets of real
+  // speech - 44 silence holes per second, heard as a buzz over the voice.
+  const c = collector();
+  const s = createStreamSet(c.write);
+  const wobble = [0, 1, 2, -1, -2, 3, -3, 1, -1, 4, -4, 2];
+  for (let i = 0; i < 100; i++) s.packet(1, 'Ann', 1000 + i * 20 + wobble[i % wobble.length]!, pcm(20));
+  const st = s.stats()[0]!;
+  check('nothing is thrown away - every packet is real speech', st.dropped === 0, String(st.dropped));
+  check('no silence is inserted for a wobble', JSON.stringify(st.gapsMs) === '[]', JSON.stringify(st.gapsMs));
+  check('exactly the audio sent is written, no padding', c.bytes(1) === 100 * 20 * BYTES_PER_MS,
+    String(c.bytes(1)));
+  check('not one zero sample in the whole stream', c.joined(1).every((x) => x !== 0));
+  check('the clock still follows Zoom, so it cannot drift over an hour',
+    st.durationMs === 2000, String(st.durationMs));
 }
 
 console.log('\n=== an empty capture must be distinguishable from a good one ===');

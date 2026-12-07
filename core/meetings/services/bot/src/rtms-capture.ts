@@ -127,10 +127,11 @@ export function createRtmsCapture(deps: { sink: RtmsSink; activity: RtmsActivity
       if (finished) return;              // a packet in flight when we stopped is not a new recording
       packets++;
       roster.heard(userId, name);
-      // The mix takes only what the channel accepted. A packet whose timestamp rewinds names a
-      // moment already written: the channel drops it, and the mix ADDS, so mixing it anyway sums
-      // a speaker onto himself and distorts the audio the portal plays.
-      if (streams.packet(userId, name, ts, pcm)) mix.packet(ts, pcm);
+      // The mix follows the channel: same audio, same place. Its own reading of the timestamp
+      // would drift from the channel's, and mixing a packet the channel refused would sum a
+      // speaker onto himself.
+      const placedAt = streams.packet(userId, name, ts, pcm);
+      if (placedAt !== null) mix.packet(placedAt, pcm);
       deps.activity.level(numbering.numberFor(userId), rmsOfInt16(pcm), pcm.length / BYTES_PER_MS, ts,
         roster.nameFor(userId) ?? name, 'channel');
     },
@@ -145,6 +146,12 @@ export function createRtmsCapture(deps: { sink: RtmsSink; activity: RtmsActivity
     async finish(reason) {
       if (finished) return;              // SIGTERM and a socket close can both arrive
       finished = true;
+      // The only place these numbers are ever seen. A channel quietly losing packets or being
+      // padded with silence sounds wrong long before anything fails.
+      for (const st of streams.stats()) {
+        console.log(`[bot] zoom rtms: ${st.name} ch${numbering.numberFor(st.userId)} — ${st.durationMs} ms written, `
+          + `${st.gapsMs.length} gaps restored, ${st.dropped} stale packets dropped`);
+      }
       let failure: string | null = packets === 0 ? `no audio captured (${reason})` : null;
       try {
         send(true);
