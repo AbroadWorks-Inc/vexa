@@ -32,12 +32,13 @@ interface Stream extends StreamStat {
 }
 
 export function createStreamSet(write: (userId: number, chunk: Buffer) => void): {
-  packet(userId: number, name: string, ts: number, pcm: Buffer): void;
+  /** False when the packet rewound the clock and was dropped, so the mix can drop it too. */
+  packet(userId: number, name: string, ts: number, pcm: Buffer): boolean;
   stats(): StreamStat[];
 } {
   const streams = new Map<number, Stream>();
 
-  const packet = (userId: number, name: string, ts: number, pcm: Buffer): void => {
+  const packet = (userId: number, name: string, ts: number, pcm: Buffer): boolean => {
     let s = streams.get(userId);
     if (!s) {
       s = { userId, name, firstTs: ts, durationMs: 0, gapsMs: [], dropped: 0, nextTs: ts };
@@ -48,7 +49,7 @@ export function createStreamSet(write: (userId: number, chunk: Buffer) => void):
     if (gapMs < 0) {
       // This moment is already written. Rewinding would overwrite real audio with a stale copy.
       s.dropped++;
-      return;
+      return false;
     }
     if (gapMs > 0) {
       s.gapsMs.push(gapMs);
@@ -59,6 +60,7 @@ export function createStreamSet(write: (userId: number, chunk: Buffer) => void):
     write(userId, pcm);
     s.durationMs += pcm.length / BYTES_PER_MS;
     s.nextTs = ts + pcm.length / BYTES_PER_MS;
+    return true;
   };
 
   const stats = (): StreamStat[] =>
