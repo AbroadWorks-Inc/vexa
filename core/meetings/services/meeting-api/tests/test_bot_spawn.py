@@ -195,6 +195,66 @@ def test_workload_spec_conforms_to_runtime_v1():
     assert "resources" not in spec  # Meet keeps the chart's size
 
 
+def _zoom_invocation():
+    return build_invocation(
+        meeting_id=1, platform="zoom", meeting_url="https://zoom.us/j/1", bot_name="VexaBot",
+        token="t", native_meeting_id="1", connection_id="conn-1", redis_url="redis://redis:6379/0",
+    )
+
+
+def test_zoom_spawn_asks_for_the_rtms_profile():
+    """An RTMS capture opens no browser, so its pod runs the browser-free image — which is the only
+    way it can be ready inside the 60 s Zoom holds the audio for."""
+    spec = build_workload_spec(workload_id="mtg-1-conn", invocation=_zoom_invocation(),
+                               extra_env={"BROWSER_BOT_DISABLED_PLATFORMS": "zoom"})
+    assert spec["profile"] == "rtms-bot"
+
+
+def test_zoom_spawn_takes_the_rtms_profile_when_the_variable_is_absent():
+    """ABSENT means ``zoom`` in the pod (``RTMS_ONLY_WHEN_UNSET``). The profile must take the SAME
+    default, or a lost variable splits the two decisions apart."""
+    spec = build_workload_spec(workload_id="mtg-1-conn", invocation=_zoom_invocation())
+    assert spec["profile"] == "rtms-bot"
+
+
+def test_empty_variable_returns_zoom_to_the_browser_image():
+    """EMPTY is the documented, image-free way back to browser bots. The pod will then OPEN one, so
+    it has to be given the image that has one. This is why the profile is derived from the very
+    string the pod reads rather than from a second setting that could drift."""
+    spec = build_workload_spec(workload_id="mtg-1-conn", invocation=_zoom_invocation(),
+                               extra_env={"BROWSER_BOT_DISABLED_PLATFORMS": ""})
+    assert spec["profile"] == "meeting-bot"
+
+
+def test_browser_platforms_are_never_given_the_rtms_profile():
+    """The blast radius, stated as a test: Meet, Jitsi and LiveKit keep today's image exactly."""
+    for platform, url in (("google_meet", "https://meet.google.com/x"),
+                          ("jitsi", "https://meet.olamee.com/x")):
+        inv = build_invocation(
+            meeting_id=1, platform=platform, meeting_url=url, bot_name="VexaBot", token="t",
+            native_meeting_id="x", connection_id="conn-1", redis_url="redis://redis:6379/0",
+        )
+        spec = build_workload_spec(workload_id="mtg-1-conn", invocation=inv,
+                                   extra_env={"BROWSER_BOT_DISABLED_PLATFORMS": "zoom"})
+        assert spec["profile"] == "meeting-bot", platform
+
+
+def test_rtms_unset_default_matches_the_bot():
+    """Two ends, one meaning. The POD decides whether to capture through RTMS (rtms-session.ts);
+    meeting-api decides which IMAGE it gets. Change the pod's default for an unset variable and
+    forget this one, and Zoom pods are handed the wrong image with nothing to say so — so the
+    constant is read out of the bot's own source and compared."""
+    import re
+    from pathlib import Path
+
+    from meeting_api.bot_spawn.env_flags import RTMS_ONLY_WHEN_UNSET
+
+    src = Path(__file__).resolve().parents[2] / "bot" / "src" / "rtms-session.ts"
+    m = re.search(r"RTMS_ONLY_WHEN_UNSET\s*=\s*'([^']*)'", src.read_text())
+    assert m is not None, f"RTMS_ONLY_WHEN_UNSET not found in {src}"
+    assert m.group(1) == RTMS_ONLY_WHEN_UNSET
+
+
 def test_zoom_and_jitsi_bots_ask_for_two_cpus():
     for platform, url in (("zoom", "https://zoom.us/j/1"), ("jitsi", "https://meet.olamee.com/x")):
         inv = build_invocation(

@@ -18,8 +18,20 @@ from runtime_kernel.profiles import Runnable
 from runtime_kernel.store import WorkloadRecord
 
 
+#: Context names that mean a throwaway cluster on this machine. The live test below CREATES and
+#: force-deletes a real pod, so the target is decided by NAME, never by what answers: a developer
+#: kubeconfig points at production, and "a cluster is reachable" is not consent to make objects in
+#: it. Pinned by test_the_live_pod_test_never_reaches_a_cluster_that_is_not_local.
+LOCAL_CONTEXTS = ("kind-", "k3d-", "minikube", "docker-desktop", "rancher-desktop", "colima")
+
+
 def _k8s_ok() -> bool:
     if not shutil.which("kubectl"):
+        return False
+    # Reads the kubeconfig FILE and talks to nothing, so a production context is refused here,
+    # before any connection — including when pytest merely COLLECTS this file to read the marker.
+    ctx = subprocess.run(["kubectl", "config", "current-context"], capture_output=True, text=True)
+    if ctx.returncode != 0 or not ctx.stdout.strip().startswith(LOCAL_CONTEXTS):
         return False
     return subprocess.run(["kubectl", "get", "nodes"], capture_output=True).returncode == 0
 
@@ -347,7 +359,7 @@ def test_a_failed_delete_is_retried_on_the_next_pass(monkeypatch):
     assert deletes["n"] == 2
 
 
-@pytest.mark.skipif(not _k8s_ok(), reason="no reachable kubernetes cluster")
+@pytest.mark.skipif(not _k8s_ok(), reason="current kubectl context is not a local throwaway cluster (see LOCAL_CONTEXTS)")
 def test_k8s_backend_real_pod_lifecycle():
     name = "vexa-rt-k8stest"
     subprocess.run(["kubectl", "delete", "pod", name, "--ignore-not-found",
@@ -377,3 +389,47 @@ def test_k8s_backend_real_pod_lifecycle():
     finally:
         subprocess.run(["kubectl", "delete", "pod", name, "--ignore-not-found",
                         "--grace-period=0", "--force"], capture_output=True)
+
+
+def test_an_unset_image_says_which_setting_is_missing():
+    """A profile whose *_IMAGE env is unset reaches the backend with an empty image. Leaving
+    `rtmsImage` out of values.yaml is the one deploy mistake that silently costs every Zoom
+    meeting, so the refusal has to name the settings an operator can act on, not just say no."""
+    with pytest.raises(ValueError) as e:
+        K8sBackend(namespace="ns").start("mtg-2171-abc", Runnable(image="", command=None), {})
+    msg = str(e.value)
+    assert "mtg-2171-abc" in msg, msg
+    assert "RTMS_IMAGE" in msg and "BROWSER_IMAGE" in msg, msg
+
+
+def _k8s_ok_calls(context: str, monkeypatch) -> tuple[bool, list[list[str]]]:
+    """Run the live-test guard against a named kubectl context, recording what it ran."""
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, *a, **kw):
+        seen.append(list(cmd))
+        if cmd[:3] == ["kubectl", "config", "current-context"]:
+            return SimpleNamespace(returncode=0, stdout=context + "\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(shutil, "which", lambda _n: "/usr/bin/kubectl")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    return _k8s_ok(), seen
+
+
+def test_the_live_pod_test_never_reaches_a_cluster_that_is_not_local(monkeypatch):
+    """This file's live test CREATES and force-deletes a real pod. A developer kubeconfig points at
+    production, so "a cluster answered" must never be read as consent: the guard decides from the
+    context NAME, which is a local file, and a non-local context is refused before any connection."""
+    for context in ("arn:aws:eks:us-west-1:123456789012:cluster/notetaker", "gke_proj_zone_prod", "aw-bots-admin"):
+        ok, seen = _k8s_ok_calls(context, monkeypatch)
+        assert ok is False, f"{context} was accepted as a live-test target"
+        assert not any("get" in c and "nodes" in c for c in seen), f"{context}: it CONNECTED: {seen}"
+
+
+def test_a_local_cluster_is_still_allowed(monkeypatch):
+    """The negative control: without this the guard could just be `return False` and prove nothing."""
+    for context in ("kind-vexa", "minikube", "docker-desktop", "k3d-test"):
+        ok, seen = _k8s_ok_calls(context, monkeypatch)
+        assert ok is True, f"{context} was refused"
+        assert any("get" in c and "nodes" in c for c in seen), f"{context}: never checked the cluster"

@@ -58,6 +58,12 @@ spec:
               value: {{ include "vexa.redisUrl" . | quote }}
             - name: BROWSER_IMAGE
               value: {{ include "vexa.botImage" . | quote }}
+            # Zoom RTMS pods run a browser-free image so they are ready inside the 60 s Zoom
+            # holds the audio for. NO default and no fallback to BROWSER_IMAGE on purpose: unset
+            # must reach the backend as an empty string and be refused, because a fallback would
+            # hide a forgotten value behind a deploy that looks like it worked.
+            - name: RTMS_IMAGE
+              value: {{ .Values.runtime.rtmsImage | default "" | quote }}
             - name: AGENT_IMAGE
               value: {{ include "vexa.agentImage" . | quote }}
             - name: AGENT_WORKER_IMAGE

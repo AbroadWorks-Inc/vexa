@@ -38,8 +38,8 @@ def _conforms_invocation(obj: dict) -> None:
 
 def test_registry_resolves_meeting_bot_and_agent():
     reg = default_registry()
-    assert set(reg.names()) == {"meeting-bot", "agent"}
-    for name in ("meeting-bot", "agent"):
+    assert set(reg.names()) == {"meeting-bot", "rtms-bot", "agent"}
+    for name in ("meeting-bot", "rtms-bot", "agent"):
         runnable = reg.resolve(name)
         assert isinstance(runnable, Runnable)
     # The agent carries an explicit launch argv; the meeting-bot deliberately carries NO command so
@@ -47,6 +47,41 @@ def test_registry_resolves_meeting_bot_and_agent():
     assert reg.resolve("agent").command == ["python", "-m", "worker"]
     assert reg.resolve("meeting-bot").command is None
     assert reg.resolve("does-not-exist") is None
+
+
+def test_rtms_bot_is_meeting_bot_with_its_own_image(monkeypatch):
+    """Zoom RTMS pods run a SEPARATE, browser-free image so they start inside Zoom's 60 s window.
+
+    Everything else must match meeting-bot exactly — same entrypoint (no command), same externally
+    managed lifetime — because it is the same bot, packaged smaller."""
+    monkeypatch.setenv("BROWSER_IMAGE", "registry.example.com/vexa-bot:0.12")
+    monkeypatch.setenv("RTMS_IMAGE", "registry.example.com/vexa-bot-rtms:0.12")
+    reg = default_registry()
+    assert reg.resolve("rtms-bot").image == "registry.example.com/vexa-bot-rtms:0.12"
+    assert reg.resolve("meeting-bot").image == "registry.example.com/vexa-bot:0.12"
+    assert reg.resolve("rtms-bot").command is None
+    assert reg.get("rtms-bot").idle_timeout_sec == 0
+
+
+def test_rtms_image_unset_is_empty_never_the_browser_image(monkeypatch):
+    """NO FALLBACK, deliberately. `RTMS_IMAGE or browser_image` would make a forgotten setting
+    invisible: Zoom would quietly keep the big image, the deploy would look successful, and meetings
+    would go on being lost with nothing to explain why. Empty reaches the backend and is rejected."""
+    monkeypatch.setenv("BROWSER_IMAGE", "registry.example.com/vexa-bot:0.12")
+    monkeypatch.delenv("RTMS_IMAGE", raising=False)
+    assert default_registry().resolve("rtms-bot").image == ""
+
+
+def test_rtms_bot_carries_the_zoom_signing_credentials(monkeypatch):
+    """RTMS signs its handshake with the Marketplace app credentials, which ride down in base_env.
+    A profile that forgets them cannot connect to Zoom at all — the exact failure this whole change
+    exists to stop."""
+    monkeypatch.setenv("RTMS_IMAGE", "registry.example.com/vexa-bot-rtms:0.12")
+    monkeypatch.setenv("ZOOM_CLIENT_ID", "cid-123")
+    monkeypatch.setenv("ZOOM_CLIENT_SECRET", "shh")
+    base = default_registry().get("rtms-bot").base_env
+    assert base.get("ZOOM_CLIENT_ID") == "cid-123"
+    assert base.get("ZOOM_CLIENT_SECRET") == "shh"
 
 
 def test_meeting_bot_uses_browser_image_from_env(monkeypatch):

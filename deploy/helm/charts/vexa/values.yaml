@@ -311,6 +311,10 @@ runtime:
   # Images the runtime spawns. browserImage = the bot (published ~3.6GB, a reference, never built by
   # this chart). agentImage/agentWorkerImage default to the v012 agent repos at global.imageTag.
   browserImage: ""            # empty → follows global.imageTag (fallback vexaai/vexa-bot:v012)
+  # The browser-free image Zoom RTMS pods run (Dockerfile stage `rtms`). Empty is NOT a fallback to
+  # browserImage: a Zoom spawn then names an image the backend refuses, which is loud. Giving it the
+  # browser image instead would be silent, and every Zoom meeting would go on being lost.
+  rtmsImage: ""
   agentImage: "vexaai/v012-agent-api:v012"
   agentWorkerImage: "vexaai/v012-agent-worker:v012"
   logLevel: "info"
