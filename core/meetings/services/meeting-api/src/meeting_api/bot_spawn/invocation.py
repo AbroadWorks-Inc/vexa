@@ -30,6 +30,8 @@ from typing import Any, Optional
 import jsonschema
 from referencing import Registry, Resource
 
+from .env_flags import is_rtms_only
+
 # ── sealed-schema loaders (the seam, P8 — by path, not import) ──────────────────────────────────
 
 
@@ -227,7 +229,8 @@ def build_workload_spec(
     extra_env: Optional[dict[str, str]] = None,
 ) -> dict:
     """Wrap ``invocation`` as the bot's ONE config env var (``VEXA_BOT_CONFIG``) inside a ``runtime.v1``
-    ``WorkloadSpec`` (``profile="meeting-bot"``). The bot image resolves from the kernel's profile
+    ``WorkloadSpec`` (``profile="meeting-bot"``, or ``"rtms-bot"`` for a platform captured through RTMS,
+    whose pod opens no browser and runs a browser-free image). The bot image resolves from the kernel's profile
     registry — NOT carried in the spec. Validated against the sealed schema.
 
     The sealed ``invocation.v1`` contract (ADR-0002) names this env var ``VEXA_BOT_CONFIG`` — what the
@@ -240,7 +243,9 @@ def build_workload_spec(
         env.update({k: str(v) for k, v in extra_env.items()})
     spec: dict[str, Any] = {
         "workloadId": workload_id,
-        "profile": "meeting-bot",
+        # The profile decides the IMAGE. Derived from the env this very spawn carries, so the pod
+        # cannot be told "capture through RTMS" while being handed the browser image, or the reverse.
+        "profile": "rtms-bot" if is_rtms_only(invocation.get("platform"), env) else "meeting-bot",
         "env": env,
     }
     cpu = _PLATFORM_CPU.get(invocation.get("platform"))

@@ -128,6 +128,10 @@ def default_registry() -> ProfileRegistry:
     """The real, deployment-shaped registry. Images come from env (no `:latest` fallback — a missing
     image surfaces as an empty string the backend rejects, matching 0.11's fail-visible stance)."""
     browser_image = os.environ.get("BROWSER_IMAGE", "")
+    # Zoom RTMS pods run a browser-free image: Zoom discards a meeting's audio 60 s after it rings,
+    # and pulling the full bot image takes ~60 s on its own. Deliberately NO fallback to
+    # browser_image — a fallback would hide a forgotten setting behind a deploy that looks fine.
+    rtms_image = os.environ.get("RTMS_IMAGE", "")
     agent_image = os.environ.get("AGENT_IMAGE", "")
     # Workers run their OWN image (see worker_image_for — core/agent/worker/Dockerfile, not the
     # agent-api image). The Docker backend ensures it is present at startup, pulling it when absent
@@ -177,6 +181,21 @@ def default_registry() -> ProfileRegistry:
                 base_env=bot_tuning_env,
                 resources=_profile_resources("meeting-bot"),
             ),
+            # Zoom RTMS — the same bot, packaged without Chromium or the ML runtime, because an
+            # RTMS capture opens no browser and builds no pipeline (pinned by the bot's
+            # rtms-no-browser.test.ts). Identical to meeting-bot otherwise: same image ENTRYPOINT,
+            # so no command; same tuning env, which carries the Zoom credentials RTMS signs with;
+            # same sizing knobs, since meeting-api already sets per-platform CPU on the spawn.
+            "rtms-bot": Profile(
+                name="rtms-bot",
+                runnable=Runnable(
+                    image=rtms_image,
+                    command=None,
+                ),
+                idle_timeout_sec=0,  # 0 ⇒ managed externally; enforcement skips it
+                base_env=bot_tuning_env,
+                resources=_profile_resources("meeting-bot"),
+            ),
             # Claude Code agent — the in-container worker harness (worker): consumes the
             # dispatch from env, runs the governed turn over the mounted workspace, XADDs UnitEvents to
             # unit:<id>:out, serves unit:<id>:in until idle. Continuity is the session file in the
@@ -203,6 +222,7 @@ def default_registry() -> ProfileRegistry:
 # venv/PYTHONPATH/cwd before exec'ing the same workload (the process backend requires a command).
 _COMMAND_OVERRIDE_ENV = {
     "meeting-bot": "BOT_COMMAND",
+    "rtms-bot": "BOT_COMMAND",
     "agent": "AGENT_WORKER_COMMAND",
 }
 

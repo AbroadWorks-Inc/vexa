@@ -116,6 +116,28 @@ RTMS_ENV_BY_SESSION_KEY = {
 }
 
 
+#: What ``BROWSER_BOT_DISABLED_PLATFORMS`` means when it is NOT set — the pod's own
+#: ``RTMS_ONLY_WHEN_UNSET`` in ``rtms-session.ts``, mirrored here. Pinned by
+#: ``test_rtms_unset_default_matches_the_bot``.
+RTMS_ONLY_WHEN_UNSET = "zoom"
+
+
+def is_rtms_only(platform: Optional[str], spawn_env: Optional[dict]) -> bool:
+    """Does THIS spawn capture through RTMS instead of opening a browser?
+
+    Read from the spawn's OWN env — the very string the pod will read in ``rtms-session.ts`` — so
+    the image a pod is given and the behaviour it chooses cannot drift apart. Absent means ``zoom``
+    on both sides; EMPTY is the deliberate way back to browser bots, and has to bring the browser
+    image back with it, or that escape hatch produces a pod with no browser in it.
+    """
+    raw = (spawn_env or {}).get(BROWSER_BOT_DISABLED_PLATFORMS)
+    if raw is None:
+        raw = RTMS_ONLY_WHEN_UNSET
+    listed = {p.strip().lower() for p in str(raw).split(",") if p.strip()}
+    name = (platform or "").strip().lower()
+    return name != "" and name in listed
+
+
 _READ_ENV = object()
 
 

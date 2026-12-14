@@ -307,7 +307,11 @@ class K8sBackend:
         the spec's own, else the profile's chart-configured default) becomes the container's
         requests+limits, which is what a namespace ResourceQuota admits on."""
         if not runnable.image:
-            raise ValueError("k8s backend requires an image")
+            raise ValueError(
+                f"k8s backend requires an image: workload {workload_id!r} resolved to an empty "
+                "image, so the runtime's image env for its profile is unset "
+                "(BROWSER_IMAGE for meeting-bot, RTMS_IMAGE for rtms-bot, AGENT_IMAGE for agent)"
+            )
         name = self._pname(workload_id)
         # The workspace mount set and the runtime's OWN scheduling constraints both shape the Pod.
         # The latter live in the runtime's PROCESS env (the chart sets them on the runtime

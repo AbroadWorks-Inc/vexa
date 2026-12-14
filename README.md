@@ -184,8 +184,8 @@ One Helm install runs all of these. Each service is its own Docker image.
 | **exporter** | built from `integrations/out/aw-notetaker` | **ours**, deployed next to the chart |
 
 Our images go to GHCR, under the names `ghcr.io/voyantt-consultancy-services-llp/aw-bots-meeting-api`,
-`…/aw-bots-bot`, `…/aw-bots-exporter`, `…/aw-bots-gateway`, `…/aw-bots-admin-api` and
-`…/aw-bots-runtime`.
+`…/aw-bots-bot`, `…/aw-bots-bot-rtms`, `…/aw-bots-exporter`, `…/aw-bots-gateway`,
+`…/aw-bots-admin-api` and `…/aw-bots-runtime`.
 **The gateway and admin-api need our images, like meeting-api:** upstream's `vexaai/v012-gateway` and
 `vexaai/v012-admin-api` don't have the `/v2` routes, the new scopes or the signed identity, and the
 new meeting-api refuses every client request that upstream's gateway forwards unsigned. Our Helm
@@ -214,11 +214,19 @@ is arm64, so a build without `--platform linux/amd64` produces an image the clus
 TAG=v0.1.0
 REG=ghcr.io/voyantt-consultancy-services-llp
 
-# bot — two steps: the join environment base, then the bot.
+# bot — three steps: the join environment base, the bot, then the Zoom RTMS bot.
+# --target is explicit: `docker build` with no target builds the Dockerfile's LAST stage, so
+# leaving it out ties what you get to the order of the stages in the file.
 docker build --platform linux/amd64 -f core/meetings/modules/join/Dockerfile.env -t vexa/meet-join-env:dev core/meetings/modules/join
-docker build --platform linux/amd64 -f core/meetings/services/bot/Dockerfile \
+docker build --platform linux/amd64 --target runtime -f core/meetings/services/bot/Dockerfile \
   --build-arg VEXA_IMAGE_VERSION=$TAG -t $REG/aw-bots-bot:$TAG .
+# A Zoom meeting is captured through RTMS and its pod never opens a browser, so it runs the same
+# bot without one (~377 MB against 1.7 GB). Zoom discards a meeting's audio 60 s after it rings
+# and the full image takes about that long to pull on a new node, which is why the size matters.
+docker build --platform linux/amd64 --target rtms -f core/meetings/services/bot/Dockerfile \
+  --build-arg VEXA_IMAGE_VERSION=$TAG -t $REG/aw-bots-bot-rtms:$TAG .
 docker push $REG/aw-bots-bot:$TAG
+docker push $REG/aw-bots-bot-rtms:$TAG
 
 # meeting-api (context: the repo root) and the exporter.
 docker build --platform linux/amd64 -f core/meetings/services/meeting-api/Dockerfile \

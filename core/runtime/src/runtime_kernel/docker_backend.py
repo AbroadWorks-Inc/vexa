@@ -189,7 +189,11 @@ class DockerBackend:
         behaviour change on the most-used substrate, bought for no admission benefit. A deployment
         that wants Docker enforcement adds it as its own change, with its own live evidence."""
         if not runnable.image:
-            raise ValueError("docker backend requires an image")
+            raise ValueError(
+                f"docker backend requires an image: workload {workload_id!r} resolved to an empty "
+                "image, so the runtime's image env for its profile is unset "
+                "(BROWSER_IMAGE for meeting-bot, RTMS_IMAGE for rtms-bot, AGENT_IMAGE for agent)"
+            )
         name = self._cname(workload_id)
         _leaf, worker_labels = _worker_naming(workload_id)
 

@@ -28,7 +28,7 @@ def test_declaration_loads_and_is_internally_consistent():
     decl = cp.load_declaration()
     assert decl["service"] == "runtime"
     caps = decl["capabilities"]
-    assert set(caps) == {"scheduler", "bot_spawn", "agent_spawn", "model_inference"}
+    assert set(caps) == {"scheduler", "bot_spawn", "rtms_bot_spawn", "agent_spawn", "model_inference"}
     # model credentials are ALTERNATIVE paths (subscription mount OR an API-style key)
     assert caps["model_inference"]["mode"] == "any"
     assert caps["model_inference"]["probe"]["kind"] == "file"
@@ -40,6 +40,9 @@ def test_capability_tri_states():
     assert cp.capability_states({})["scheduler"] == cp.NOT_CONFIGURED
     assert cp.capability_states({"REDIS_URL": "redis://r"})["scheduler"] == cp.CONFIGURED
     assert cp.capability_states({"BROWSER_IMAGE": "vexaai/vexa-bot:v012"})["bot_spawn"] == cp.CONFIGURED
+    browser_only = cp.capability_states({"BROWSER_IMAGE": "vexaai/vexa-bot:v012"})
+    assert browser_only["rtms_bot_spawn"] == cp.NOT_CONFIGURED   # absent, never "half set up"
+    assert cp.capability_states({"RTMS_IMAGE": "x"})["bot_spawn"] == cp.NOT_CONFIGURED
     assert cp.capability_states({})["agent_spawn"] == cp.NOT_CONFIGURED
     # mode=any: any ONE credential path configures model_inference; none ⇒ not_configured
     assert cp.capability_states({})["model_inference"] == cp.NOT_CONFIGURED
@@ -115,4 +118,4 @@ def test_health_carries_capability_rows_additively(monkeypatch):
     caps = body["capabilities"]
     assert caps["scheduler"]["state"] == cp.NOT_CONFIGURED
     assert caps["model_inference"]["state"] == cp.NOT_CONFIGURED
-    assert set(caps) == {"scheduler", "bot_spawn", "agent_spawn", "model_inference"}
+    assert set(caps) == {"scheduler", "bot_spawn", "rtms_bot_spawn", "agent_spawn", "model_inference"}

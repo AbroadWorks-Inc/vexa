@@ -150,6 +150,12 @@
    "description": "the meeting-bot image the `meeting-bot` profile spawns (vexaai/vexa-bot:v012)"
   },
   {
+   "key": "RTMS_IMAGE",
+   "class": "capability",
+   "capability": "rtms_bot_spawn",
+   "description": "the browser-free image the `rtms-bot` profile spawns, for a platform captured through RTMS whose pod opens no browser. Deliberately has NO fallback to BROWSER_IMAGE: the full bot image takes about as long to pull as Zoom keeps a meeting's audio for, so a silent fallback would cost the meeting"
+  },
+  {
    "key": "BOT_ALONE_SILENCE_WINDOW_MS",
    "class": "defaulted",
    "default": "600000",
@@ -409,6 +415,11 @@
    "description": "the `meeting-bot` profile can spawn (the meetings plane's bot container)",
    "mode": "all",
    "when_unconfigured": "a runtime.v1 create with profile=meeting-bot fails loud at spawn time (no image to run)"
+  },
+  "rtms_bot_spawn": {
+   "description": "the `rtms-bot` profile can spawn (a platform captured through RTMS, whose pod opens no browser and runs a browser-free image)",
+   "mode": "all",
+   "when_unconfigured": "a runtime.v1 create with profile=rtms-bot fails loud at spawn time (no image to run). Deliberately NOT a fallback to BROWSER_IMAGE: the full bot image takes about as long to pull as Zoom keeps a meeting's audio for, so a silent fallback would cost the meeting rather than surface the missing setting"
   },
   "agent_spawn": {
    "description": "the `agent` profile can spawn (the per-dispatch claude-in-container worker)",

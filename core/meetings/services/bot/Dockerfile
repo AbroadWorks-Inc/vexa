@@ -94,7 +94,65 @@ ENV VEXA_HF_CACHE=/opt/hf-cache
 RUN cd /build && node core/meetings/services/bot/warm-hf-cache.mjs
 
 # ------------------------------------------------------------------------------
-# Stage 2: runtime — the ephemeral worker. Same env base; add the bot's own audio
+# Stage 2: rtms — the Zoom RTMS capture pod. Same compiled workspace, no browser.
+#
+# Zoom discards a meeting's audio 60 s after it rings. A cold start on a new node
+# costs ~29 s to get the machine plus the image pull, and pulling the runtime
+# stage above takes ~60 s on its own — so a pod built from it has already lost the
+# meeting before it dials. ~1 in 4 Zoom meetings was being lost this way, with no
+# retry possible: the stream id dies with the session.
+#
+# An RTMS capture opens no browser and builds no transcription pipeline — both
+# pinned by src/rtms-no-browser.test.ts — so Chromium, the X11/PulseAudio desktop,
+# the AWS CLI (authenticated-browser session store only) and the pyannote weights
+# are all dead weight here.
+#
+# The ONNX runtime STAYS. @huggingface/transformers imports it at the top of
+# transformers.node.mjs, not when a model is first asked for, and index.ts imports
+# the pipeline module unconditionally — so removing it stops the bot booting at all.
+# What goes instead is the SECOND copy: the tree carries onnxruntime-node twice,
+# 1.26.0 beside 1.24.3, and exactly one symlink exists in the whole store, pointing
+# at 1.24.3. Nothing resolves 1.26.0.
+# ------------------------------------------------------------------------------
+FROM builder AS rtms-tree
+# Dropped in a stage of its own, because deleting in a later layer would not shrink
+# the image. Every entry here is either build-time only or linked by nothing.
+# shortcut: pruning by path rather than by a prod-only install; a dependency change
+# could make one of these reachable. The boot check in CI is what catches that —
+# `pnpm deploy --filter` is the tidier form if this list ever grows.
+RUN rm -rf /build/node_modules/.pnpm/onnxruntime-node@1.26.0 \
+           /build/node_modules/.pnpm/onnxruntime-web@* \
+           /build/node_modules/.pnpm/@turbo+* /build/node_modules/.pnpm/turbo@* \
+           /build/node_modules/.pnpm/typescript@* \
+           /build/node_modules/.pnpm/@esbuild+* /build/node_modules/.pnpm/esbuild@*
+
+# Node 22 to match the builder's own (v22.20) — same major, so native bindings in
+# the carried tree keep their ABI. ca-certificates is the one real dependency: the
+# capture dials Zoom over wss: and uploads over https:.
+FROM node:22-slim AS rtms
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV NODE_ENV=production
+ARG VEXA_IMAGE_VERSION=unknown
+ENV VEXA_IMAGE_VERSION=${VEXA_IMAGE_VERSION}
+
+WORKDIR /app
+COPY --from=rtms-tree /build /app
+
+# The SAME entrypoint as the runtime stage, deliberately. It brings up Xvfb,
+# fluxbox and PulseAudio, none of which exist here — it runs under `set -u` with
+# the audio calls guarded by `|| true`, so each one just reports itself missing and
+# the worker starts regardless. Sharing it keeps one launch path for every bot and
+# keeps the profile's empty command correct for both images.
+COPY core/meetings/services/bot/entrypoint.sh /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh
+
+ENTRYPOINT ["/app/entrypoint.sh"]
+
+# ------------------------------------------------------------------------------
+# Stage 3: runtime — the ephemeral worker. Same env base; add the bot's own audio
 # deps; carry the built workspace tree (incl. node_modules symlink farm) intact.
 # ------------------------------------------------------------------------------
 FROM vexa/meet-join-env:dev AS runtime

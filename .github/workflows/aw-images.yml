@@ -1,10 +1,11 @@
 name: AW images — build & push
 
 # ────────────────────────────────────────────────────────────────
-# Builds AW Bots' own six images and pushes them to GHCR:
+# Builds AW Bots' own seven images and pushes them to GHCR:
 #
 #   ghcr.io/voyantt-consultancy-services-llp/aw-bots-meeting-api
 #   ghcr.io/voyantt-consultancy-services-llp/aw-bots-bot
+#   ghcr.io/voyantt-consultancy-services-llp/aw-bots-bot-rtms
 #   ghcr.io/voyantt-consultancy-services-llp/aw-bots-exporter
 #   ghcr.io/voyantt-consultancy-services-llp/aw-bots-gateway
 #   ghcr.io/voyantt-consultancy-services-llp/aw-bots-admin-api
@@ -279,7 +280,11 @@ jobs:
             -f core/meetings/modules/join/Dockerfile.env \
             -t vexa/meet-join-env:dev \
             core/meetings/modules/join
-      - name: Build and push the bot
+      # Both images are BUILT and the RTMS one CHECKED before either is pushed. Pushing the
+      # browser bot first would let a failed RTMS check leave a commit whose `aw-bots-bot` tag
+      # exists and whose `aw-bots-bot-rtms` tag does not — and bumping both tags to that commit
+      # gives every Zoom pod an ImagePullBackOff on an image that was never published.
+      - name: Build both bot images
         env:
           SUFFIXES: ${{ needs.tags.outputs.suffixes }}
           # Stamped into the image (it appears in debug-tape headers); the commit sha names the build.
@@ -288,12 +293,66 @@ jobs:
           set -euo pipefail
           TAG_ARGS=()
           for S in ${SUFFIXES}; do TAG_ARGS+=(-t "${REG}/aw-bots-bot:${S}"); done
+          # --target runtime is explicit on purpose. `docker build` with no target builds the LAST
+          # stage, so the browser bot's contents would otherwise depend on the order of the stages
+          # in the Dockerfile (rtms-no-browser.test.ts pins that order for the sites that omit it).
           DOCKER_BUILDKIT=1 docker build --platform linux/amd64 \
+            --target runtime \
             -f core/meetings/services/bot/Dockerfile \
             --build-arg "VEXA_IMAGE_VERSION=${VERSION}" \
             "${TAG_ARGS[@]}" \
             .
-          for S in ${SUFFIXES}; do docker push "${REG}/aw-bots-bot:${S}"; done
+          # The Zoom RTMS bot: same compiled workspace, no browser. Same job, so the join-env base
+          # and the builder stage are already here — one extra layer, not a second 150-minute build.
+          RTMS_TAG_ARGS=()
+          for S in ${SUFFIXES}; do RTMS_TAG_ARGS+=(-t "${REG}/aw-bots-bot-rtms:${S}"); done
+          DOCKER_BUILDKIT=1 docker build --platform linux/amd64 \
+            --target rtms \
+            -f core/meetings/services/bot/Dockerfile \
+            --build-arg "VEXA_IMAGE_VERSION=${VERSION}" \
+            "${RTMS_TAG_ARGS[@]}" \
+            .
+
+      - name: Check the RTMS image boots and still fits Zoom's window
+        env:
+          SUFFIXES: ${{ needs.tags.outputs.suffixes }}
+          # Zoom throws a meeting's audio away 60 s after it rings. A cold start spends ~29 s
+          # getting the node, leaving ~31 s to pull — about 900 MB at the measured 30 MB/s.
+          # The image is 377 MB today; 600 leaves room to grow before meetings start being lost.
+          MAX_COMPRESSED_MB: 600
+        run: |
+          set -euo pipefail
+          REF="${REG}/aw-bots-bot-rtms:$(echo ${SUFFIXES} | awk '{print $1}')"
+
+          # It must still BOOT. The stage prunes packages by path, so a dependency change can make
+          # one of them reachable again — and the only honest check is to run the thing. Reaching
+          # the config check means the whole module graph resolved.
+          echo "--- boot check ---"
+          OUT="$(docker run --rm "${REF}" 2>&1 || true)"
+          echo "${OUT}"
+          echo "${OUT}" | grep -q 'VEXA_BOT_CONFIG env is missing or empty' || {
+            echo "::error::the RTMS image does not reach its config check — a pruned package is reachable again"
+            exit 1
+          }
+
+          # ...and stay small enough to pull inside Zoom's window.
+          MB=$(docker save "${REF}" | gzip -c | wc -c | awk '{printf "%d", $1/1048576}')
+          echo "--- compressed: ${MB} MB (limit ${MAX_COMPRESSED_MB} MB) ---"
+          [ "${MB}" -le "${MAX_COMPRESSED_MB}" ] || {
+            echo "::error::RTMS image is ${MB} MB compressed, over the ${MAX_COMPRESSED_MB} MB limit."
+            echo "::error::At ~30 MB/s that pull no longer fits in Zoom's 60 s window, and Zoom meetings will be lost."
+            exit 1
+          }
+
+      - name: Push both bot images
+        env:
+          SUFFIXES: ${{ needs.tags.outputs.suffixes }}
+        run: |
+          set -euo pipefail
+          for S in ${SUFFIXES}; do
+            docker push "${REG}/aw-bots-bot:${S}"
+            docker push "${REG}/aw-bots-bot-rtms:${S}"
+          done
 
   summary:
     needs: [tags, meeting-api, exporter, bot, gateway, admin-api, runtime]
@@ -317,13 +376,14 @@ jobs:
             echo "|---|---|---|"
             echo "| aw-bots-meeting-api | ${R_API} | ${SUFFIXES} |"
             echo "| aw-bots-bot | ${R_BOT} | ${SUFFIXES} |"
+            echo "| aw-bots-bot-rtms | ${R_BOT} | ${SUFFIXES} |"
             echo "| aw-bots-exporter | ${R_EXP} | ${SUFFIXES} |"
             echo "| aw-bots-gateway | ${R_GW} | ${SUFFIXES} |"
             echo "| aw-bots-admin-api | ${R_ADM} | ${SUFFIXES} |"
             echo "| aw-bots-runtime | ${R_RUN} | ${SUFFIXES} |"
             echo ""
             echo "Nothing is deployed. To roll a tag out, set it in aw-notetaker"
-            echo "deployment/base/aw-bots/values.yaml (meeting-api, bot, gateway, admin-api, runtime) and"
+            echo "deployment/base/aw-bots/values.yaml (meeting-api, bot, bot-rtms, gateway, admin-api, runtime) and"
             echo "deployment/base/aw-exporter/deployment.yaml (exporter), then follow the runbook"
             echo "(deployment/base/aw-bots/README.md, \"Upgrading our images\")."
           } >> "$GITHUB_STEP_SUMMARY"
