@@ -125,7 +125,22 @@ export interface RtmsSessionDeps {
   onStopSignal(handler: () => void): void;
   /** Upload cadence. 0 disables the timer — tests drive flushes themselves. */
   flushEveryMs?: number;
+  /** How long a connected session may hear nothing before it says so. 0 disables the warning. */
+  silentAfterMs?: number;
 }
+
+/**
+ * How long a CONNECTED session may hear nothing before it complains, in milliseconds.
+ *
+ * Both handshakes accepted and `active` emitted mean only that Zoom let us in. On 2026-12-23 six
+ * meetings sat in exactly that state for 5 to 36 minutes, uploaded a 44-byte WAV and reported a
+ * `join_failure` for a session that had joined perfectly well. This warning is the first moment
+ * anyone could know while the meeting is still running.
+ *
+ * Log only, on purpose. A meeting where nobody speaks for three minutes may trip it, and a false
+ * warning costs nothing — whereas ending a real session on this guess would lose the recording.
+ */
+const SILENT_AFTER_MS = 180_000;
 
 /** Resolves when the session has reached its terminal lifecycle event. */
 export function runRtmsSession(cfg: RtmsConfig, deps: RtmsSessionDeps): Promise<void> {
@@ -138,6 +153,9 @@ export function runRtmsSession(cfg: RtmsConfig, deps: RtmsSessionDeps): Promise<
   let started = false;
   let timer: ReturnType<typeof setInterval> | null = null;
 
+  let heard = false;
+  let silence: ReturnType<typeof setTimeout> | null = null;
+
   return new Promise<void>((resolve) => {
     const client = createRtmsClient({
       ...cfg,
@@ -145,10 +163,27 @@ export function runRtmsSession(cfg: RtmsConfig, deps: RtmsSessionDeps): Promise<
       onJoined: (ps) => capture.onJoined(ps),
       // Being admitted is not the same as somebody speaking: a meeting where nobody talks for a
       // minute is still a meeting we are in, so `active` rides the handshake, not the first packet.
-      onReady: () => { if (!started) { started = true; capture.start(); } },
-      onAudio: (userId, name, ts, pcm) => capture.onAudio(userId, name, ts, pcm),
+      // Inside the once-only guard: Zoom may accept the data handshake more than once, and a second
+      // timer would orphan the first -- `silence` holds the newest, so `onEnd` clears only that one.
+      onReady: () => {
+        if (started) return;
+        started = true;
+        capture.start();
+        const after = deps.silentAfterMs ?? SILENT_AFTER_MS;
+        if (after > 0) {
+          silence = setTimeout(() => {
+            if (heard) return;
+            console.warn(`[bot] zoom rtms: NO AUDIO ${Math.round(after / 1000)}s after both handshakes `
+              + 'were accepted. Zoom let us in and is sending nothing; this meeting will upload an '
+              + 'empty recording unless audio starts. Check the end-of-session message tally.');
+          }, after);
+          silence.unref?.();
+        }
+      },
+      onAudio: (userId, name, ts, pcm) => { heard = true; capture.onAudio(userId, name, ts, pcm); },
       onEnd: (reason) => {
         if (timer) clearInterval(timer);
+        if (silence) clearTimeout(silence);
         // A session that never reached audio has nothing to finalise, but still owes a terminal
         // event — `finish` reports `failed` when no packet ever arrived, naming this reason.
         void capture.finish(reason).then(resolve, () => resolve());

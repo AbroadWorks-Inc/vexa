@@ -80,9 +80,25 @@ export function createRtmsClient(opts: RtmsClientOptions): { start(): void; stop
   let media: RtmsSocket | null = null;
   let done = false;
 
+  // What each socket actually delivered, by `msg_type`. A session can hold for 35 minutes, report
+  // no error, and write a 44-byte WAV; six did on 2026-12-23. Nothing here logged a single line, so
+  // "Zoom sent us nothing" and "Zoom sent audio we dropped" looked identical afterwards.
+  const seen = { signalling: new Map<number, number>(), media: new Map<number, number>() };
+  const count = (where: Map<number, number>, type: unknown): void => {
+    const k = Number(type);
+    if (Number.isFinite(k)) where.set(k, (where.get(k) ?? 0) + 1);
+  };
+  const tally = (where: Map<number, number>): string =>
+    [...where].sort((a, b) => a[0] - b[0]).map(([k, n]) => `${k}\u00d7${n}`).join(' ') || 'nothing';
+
   const stop = (reason = 'stopped'): void => {
     if (done) return;                       // onEnd fires exactly once, whichever socket notices first
     done = true;
+    // Carried into `onEnd`, not just logged: the pod and its logs are gone minutes after the
+    // meeting, while this string is wrapped as the failed event's reason and STORED. It is the
+    // only account of the session that outlives it, and the failure query already reads it.
+    reason = `${reason}; signalling ${tally(seen.signalling)}, media ${tally(seen.media)}`;
+    console.log(`[bot] zoom rtms: ${reason} (msg_type\u00d7count; ${String(MEDIA_DATA_AUDIO)} is audio)`);
     try { media?.close(); } catch { /* closing a dead socket is not a failure */ }
     try { sig?.close(); } catch { /* same */ }
     opts.onEnd(reason);
@@ -94,6 +110,7 @@ export function createRtmsClient(opts: RtmsClientOptions): { start(): void; stop
   };
 
   const onMediaMessage = (m: Record<string, unknown>): void => {
+    count(seen.media, m.msg_type);
     if (m.msg_type === KEEP_ALIVE_REQ) return keepAlive(media!, m);
     if (m.msg_type === DATA_HANDSHAKE_RES) {
       if (m.status_code !== 0) {
@@ -111,6 +128,7 @@ export function createRtmsClient(opts: RtmsClientOptions): { start(): void; stop
   };
 
   const onSignalMessage = (m: Record<string, unknown>): void => {
+    count(seen.signalling, m.msg_type);
     if (m.msg_type === KEEP_ALIVE_REQ) return keepAlive(sig!, m);
     if (m.msg_type === SIGNAL_HANDSHAKE_RES) {
       if (m.status_code !== 0) {
@@ -123,6 +141,10 @@ export function createRtmsClient(opts: RtmsClientOptions): { start(): void; stop
       } catch (e) {
         return stop(String((e as Error).message ?? e));
       }
+      // Zoom offers a comma-joined transport list and we take the first `wss:`. If the one we pick
+      // is ever the wrong one, nothing else would say which it was.
+      console.log(`[bot] zoom rtms: media socket \u2192 ${mediaUrl} `
+        + `(${String(String(urls ?? '').split(',').filter((u) => u.trim()).length)} offered)`);
       media = opts.connect(mediaUrl);
       media.binaryType = 'arraybuffer';
       media.onopen = () => media!.send(JSON.stringify({

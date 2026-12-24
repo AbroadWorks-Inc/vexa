@@ -195,6 +195,13 @@ spec:
             # `zoom` once Zoom RTMS is live). Empty by default, which changes nothing.
             - name: BROWSER_BOT_DISABLED_PLATFORMS
               value: {{ .Values.meetingApi.browserBotDisabledPlatforms | default "" | quote }}
+            # The Zoom accounts RTMS can actually stream from, comma-separated hosts. A Zoom
+            # meeting on any OTHER host is spawned with BROWSER_BOT_DISABLED_PLATFORMS empty, so
+            # its pod opens a browser and joins -- RTMS only streams from accounts where our Zoom
+            # app is installed, and no setting of ours changes that. Empty by default, which allows
+            # every host and so changes nothing.
+            - name: ZOOM_RTMS_HOSTS
+              value: {{ .Values.meetingApi.zoomRtmsHosts | default "" | quote }}
             # TEMPORARY — step-by-step tracing of the Zoom RTMS path, off unless set. Removed with
             # the rest of the trace once the path is proven (aw-notetaker
             # docs-utpal/RTMS_LOGGING_LIST.md).

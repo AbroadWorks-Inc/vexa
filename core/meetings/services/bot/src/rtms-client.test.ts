@@ -211,5 +211,62 @@ console.log('\n=== a socket dying on its own still ends the session ===');
   check('the reason carries the close code', /1006/.test(h.ended[0] ?? ''), h.ended[0]);
 }
 
+/** Collect what the client logs while `fn` runs. */
+function logged(fn: () => void): string[] {
+  const lines: string[] = [];
+  const real = console.log;
+  console.log = (...a: unknown[]) => { lines.push(a.map(String).join(' ')); };
+  try { fn(); } finally { console.log = real; }
+  return lines;
+}
+
+console.log('\n=== a session that captured NOTHING says what Zoom did send ===');
+{
+  // The 2026-12-23 shape: both handshakes accepted, the stream held for the whole meeting, not one
+  // audio frame, then Zoom ends it because the MEETING ended (reason 6). Six meetings failed like
+  // this and left no evidence at all, because this client logged nothing whatsoever.
+  const h = harness();
+  const lines = logged(() => {
+    connected(h);
+    h.sig().push({ msg_type: 12, timestamp: 1 });                       // a keep-alive
+    h.sig().push({ msg_type: 8, state: 4, reason: 6, timestamp: 2 });   // the meeting ended
+  });
+  const end = lines.find((l) => /stream ended/.test(l)) ?? '';
+  check('the ending is logged at all', end !== '', lines.join(' | '));
+  // `14\u00d7`, not `14`: the line carries a legend saying which number is audio, so a bare "14"
+  // appears even when none arrived. The COUNT is the thing that differs.
+  check('it names the media socket and that NO audio arrived',
+    /media/.test(end) && /14\u00d7/.test(end) === false, end);
+  // Keep-alives are the whole diagnosis in a silent session: `12\u00d7n` says Zoom was talking to us
+  // the entire time and simply never sent audio, which is a different fault from Zoom going quiet.
+  check('it shows the signalling traffic that did arrive',
+    /2\u00d71/.test(end) && /12\u00d71/.test(end) && /8\u00d71/.test(end), end);
+  check('it carries the reason, so one line explains the whole session', /reason 6/.test(end), end);
+}
+
+console.log('\n=== a session WITH audio logs the same line, so the shape is comparable ===');
+{
+  const h = harness();
+  const lines = logged(() => {
+    connected(h);
+    h.media().push({ msg_type: 14, content: { user_id: 7, user_name: 'A', timestamp: 3, data: Buffer.from([1, 2]).toString('base64') } });
+    h.sig().push({ msg_type: 8, state: 4, reason: 6, timestamp: 4 });
+  });
+  const end = lines.find((l) => /stream ended/.test(l)) ?? '';
+  check('audio messages are counted', /14\u00d71/.test(end), end);
+  check('and the two cases differ in that count', /14/.test(end), end);
+}
+
+console.log('\n=== the media endpoint we dialled is named, with how many we were offered ===');
+{
+  // `server_urls` is a comma-joined transport list and we take the first `wss:`. If Zoom ever
+  // offers two and the first is the wrong one, nothing today would say which we used.
+  const h = harness();
+  const lines = logged(() => { connected(h); });
+  const dial = lines.find((l) => /media socket/.test(l)) ?? '';
+  check('the chosen URL is logged', /zoomiad206-247-50-62zssgw/.test(dial), dial);
+  check('and how many transports were offered', /2 offered/.test(dial), dial);
+}
+
 if (failed) { console.error(`\n❌ rtms-client: ${failed} check(s) FAILED.`); process.exit(1); }
 console.log('\n✅ rtms-client: the handshake runs in order, binary JSON parses, data_opt 2 is asked for, keep-alives answer per socket, and every refusal ends the session once.');
