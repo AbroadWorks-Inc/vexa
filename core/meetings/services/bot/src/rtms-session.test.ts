@@ -369,5 +369,97 @@ console.log('\n=== the session meeting-api leaves in redis ===');
     rtmsSessionFromStore(stored, {}) === null);
 }
 
+// ── a connected session that goes on hearing nothing ─────────────────────────────────────────────
+
+/** Collect warnings raised while `fn` runs, then settle the microtasks it queued. */
+async function warned(fn: () => void): Promise<string[]> {
+  const lines: string[] = [];
+  const real = console.warn;
+  console.warn = (...a: unknown[]) => { lines.push(a.map(String).join(' ')); };
+  try { fn(); await new Promise((r) => setTimeout(r, 25)); } finally { console.warn = real; }
+  return lines;
+}
+
+/** Like `harness`, but the silence watchdog fires almost at once. */
+function quickWatchdog() {
+  const made: FakeSocket[] = [];
+  const events: { status: BotStatus; reason?: string }[] = [];
+  const onSigterm: (() => void)[] = [];
+  const run = runRtmsSession(CONFIG, {
+    connect: (url) => { const s = new FakeSocket(url); made.push(s); return s; },
+    sink: { chunk: () => {}, channelChunk: () => {} },
+    activity: { level: () => {}, close: async () => {} },
+    emit: (status, reason) => { events.push({ status, reason }); },
+    onStopSignal: (fn) => onSigterm.push(fn),
+    flushEveryMs: 0,
+    silentAfterMs: 5,
+  });
+  return { run, made, events, onSigterm };
+}
+
+console.log('\n=== connected, but no audio is arriving ===');
+{
+  // Both handshakes accepted, `active` emitted, then nothing. Six meetings sat exactly here on
+  // 2026-12-23 for between 5 and 36 minutes. Nothing said so until the upload was already empty.
+  const h = quickWatchdog();
+  const lines = await warned(() => { connect(h); });
+  const warn = lines.find((l) => /zoom rtms/.test(l)) ?? '';
+  check('the silence is reported while the meeting is still running', warn !== '', lines.join(' | '));
+  check('it says no audio has arrived', /no audio/i.test(warn), warn);
+  check('it is a warning, not an ordinary line', lines.length === 1, String(lines.length));
+}
+
+console.log('\n=== audio arriving keeps the watchdog quiet ===');
+{
+  const h = quickWatchdog();
+  const lines = await warned(() => {
+    const { media } = connect(h);
+    media.push(audioFrame(1000));
+  });
+  check('a session that is capturing says nothing', lines.length === 0, lines.join(' | '));
+}
+
+console.log('\n=== a session that ends first leaves no stray warning ===');
+{
+  const h = quickWatchdog();
+  const lines = await warned(() => {
+    const { sig } = connect(h);
+    sig.push({ msg_type: 8, state: 4, reason: 6 });
+  });
+  check('the watchdog is cleared when the session ends', lines.length === 0, lines.join(' | '));
+}
+
+console.log('\n=== the reason that reaches the DATABASE carries the evidence ===');
+{
+  // The pod is gone minutes after the meeting, and its logs with it. The ONLY diagnosis that
+  // outlives it is this string: `finish` wraps it as `no audio captured (...)`, emits it as the
+  // failed event, and it lands in the column the failure query already reads. On 2026-12-23 it
+  // said `no audio captured (stream ended: reason 6)` -- true, and not enough to act on.
+  const h = quickWatchdog();
+  const { sig } = connect(h);
+  sig.push({ msg_type: 8, state: 4, reason: 6 });
+  await h.run;
+  const failed = h.events.find((e) => e.status === 'failed');
+  check('the meeting still fails as before', failed !== undefined, JSON.stringify(h.events));
+  check('and still says why Zoom ended it', /reason 6/.test(failed?.reason ?? ''), failed?.reason);
+  check('it now also says Zoom sent no audio frames',
+    /media 4\u00d71/.test(failed?.reason ?? ''), failed?.reason);
+  check('and that the signalling socket was alive the whole time',
+    /signalling 2\u00d71/.test(failed?.reason ?? ''), failed?.reason);
+}
+
+console.log('\n=== a repeated handshake does not arm a second watchdog ===');
+{
+  // Nothing in `rtms-client.ts` stops Zoom sending DATA_HANDSHAKE_RES twice, and `onReady` fires
+  // once per accept. Arming outside the once-only guard would leave the first timer orphaned:
+  // `silence` points at the newest, so ending the session clears only one of them.
+  const h = quickWatchdog();
+  const lines = await warned(() => {
+    const { media } = connect(h);
+    media.push({ msg_type: 4, status_code: 0 });     // Zoom says ready a second time
+  });
+  check('still exactly one warning, not one per handshake', lines.length === 1, String(lines.length));
+}
+
 if (failed) { console.error(`\n❌ rtms-session: ${failed} check(s) FAILED.`); process.exit(1); }
 console.log('\n✅ rtms-session: joining precedes active, SIGTERM finishes the recording, and every ending reaches a terminal event.');

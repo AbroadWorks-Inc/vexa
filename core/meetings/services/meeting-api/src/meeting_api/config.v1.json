@@ -668,6 +668,13 @@
    "targets": ["helm"]
   },
   {
+   "key": "ZOOM_RTMS_HOSTS",
+   "class": "defaulted",
+   "default": "",
+   "description": "Comma-separated Zoom hosts whose meetings RTMS can actually stream (`abroadworks.zoom.us`). RTMS streams only from accounts where our Zoom app is installed, so a client's meeting on their own Zoom cannot reach us that way and no setting of ours changes it: such a pod waits out the whole lobby budget for a doorbell that cannot ring, then reports a fault it never had. A Zoom meeting on a host NOT listed here is spawned with BROWSER_BOT_DISABLED_PLATFORMS empty instead, so its pod opens a browser and joins the ordinary way. EMPTY OR UNSET ALLOWS EVERY HOST — the behaviour before this key existed — so clearing it is the way back with no image build. Matching is on the whole host, never a suffix: `evil-abroadworks.zoom.us` is somebody else's account. Only Zoom URLs are considered; Meet, Teams, Jitsi and LiveKit never see this key.",
+   "targets": ["helm"]
+  },
+  {
    "key": "AUTO_JOIN_GRACE_S",
    "class": "defaulted",
    "default": "600",

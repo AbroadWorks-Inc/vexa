@@ -19,6 +19,7 @@ rather than silently disabling the product's core value.
 
 import logging
 import os
+from urllib.parse import urlsplit
 from typing import Optional
 
 log = logging.getLogger(__name__)
@@ -121,6 +122,15 @@ RTMS_ENV_BY_SESSION_KEY = {
 #: ``test_rtms_unset_default_matches_the_bot``.
 RTMS_ONLY_WHEN_UNSET = "zoom"
 
+#: The Zoom accounts whose meetings RTMS can actually stream, as a comma-separated host list
+#: (``abroadworks.zoom.us``). RTMS streams only from accounts where our Zoom app is installed, so a
+#: client's meeting on their own Zoom is not capturable this way and no setting of ours makes it
+#: one. Those meetings take the browser bot instead, which is how they were recorded before RTMS.
+#:
+#: UNSET OR EMPTY ALLOWS EVERYTHING, which is today's behaviour exactly. An allow-list that starts
+#: by allowing everything cannot break a meeting that works now.
+ZOOM_RTMS_HOSTS = "ZOOM_RTMS_HOSTS"
+
 
 def is_rtms_only(platform: Optional[str], spawn_env: Optional[dict]) -> bool:
     """Does THIS spawn capture through RTMS instead of opening a browser?
@@ -141,8 +151,25 @@ def is_rtms_only(platform: Optional[str], spawn_env: Optional[dict]) -> bool:
 _READ_ENV = object()
 
 
+def _is_zoom_we_cannot_stream(meeting_url: object, hosts_raw: object) -> bool:
+    """A Zoom meeting on an account that is not ours, and therefore cannot reach us over RTMS."""
+    allowed = {h.strip().lower() for h in str(hosts_raw or "").split(",") if h.strip()}
+    if not allowed or not meeting_url:
+        return False
+    host = (urlsplit(str(meeting_url)).hostname or "").lower()
+    # Anchored on the dot: `abroadworks.zoom.us.evil.com` is not a Zoom host, and this setting
+    # does not act on anything that is not one -- Meet, Jitsi and LiveKit included.
+    if host != "zoom.us" and not host.endswith(".zoom.us"):
+        return False
+    return host not in allowed
+
+
 def spawn_env_with_rtms_platforms(
-    extra_env: Optional[dict], *, raw: object = _READ_ENV
+    extra_env: Optional[dict],
+    *,
+    raw: object = _READ_ENV,
+    meeting_url: object = None,
+    hosts: object = _READ_ENV,
 ) -> Optional[dict]:
     """``extra_env`` plus the RTMS platform list, so the POD IS TOLD rather than deriving it.
 
@@ -152,6 +179,12 @@ def spawn_env_with_rtms_platforms(
     call), while EMPTY is the deliberate, image-free way back to browser bots.
     """
     value = os.getenv(BROWSER_BOT_DISABLED_PLATFORMS) if raw is _READ_ENV else raw
+    hosts_raw = os.getenv(ZOOM_RTMS_HOSTS) if hosts is _READ_ENV else hosts
+    if _is_zoom_we_cannot_stream(meeting_url, hosts_raw):
+        # EMPTY, which `invocation.py` also reads for the profile -- so this pod is told to open a
+        # browser AND handed the image that has one. Overrides an unset value too: absent protects
+        # Zoom from a browser bot, which is the wrong protection for a stream that cannot arrive.
+        value = ""
     if value is None:
         return extra_env
     return {**(extra_env or {}), BROWSER_BOT_DISABLED_PLATFORMS: str(value)}

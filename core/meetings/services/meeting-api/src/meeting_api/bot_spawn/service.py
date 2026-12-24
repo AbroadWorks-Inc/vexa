@@ -950,7 +950,14 @@ async def request_bot(
             ),
             # §8d — the pod is TOLD which platforms it must capture through RTMS instead of
             # opening a browser, so the switch has one source of truth and cannot drift.
-            extra_env=spawn_env_with_rtms_platforms(extra_env),
+            #
+            # The URL decides it for Zoom: RTMS streams only from accounts where our app is
+            # installed, so a client's meeting on their own Zoom takes the browser bot. The key is
+            # `meetingUrl` -- the snake_case spelling is None for every meeting and would turn
+            # this off without a word.
+            extra_env=spawn_env_with_rtms_platforms(
+                extra_env, meeting_url=invocation.get("meetingUrl")
+            ),
         )
     except MeetingStopped:
         raise
