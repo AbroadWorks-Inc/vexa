@@ -268,5 +268,43 @@ console.log('\n=== the media endpoint we dialled is named, with how many we were
   check('and how many transports were offered', /2 offered/.test(dial), dial);
 }
 
+console.log('\n=== what Zoom reported BEFORE the end is kept, not just the end ===');
+{
+  // 2026-12-24: three meetings hosted by ONE person streamed nothing while five others that day
+  // worked. The failing session received THREE stream-state messages where the working one got
+  // two -- and the extra one's value was counted and dropped, so nothing said what Zoom reported
+  // before it ended.
+  const h = harness();
+  const lines = logged(() => {
+    connected(h);
+    h.sig().push({ msg_type: 8, state: 1, reason: 0, timestamp: 1 });   // a state that is NOT the end
+    h.sig().push({ msg_type: 6, event: { event_code: 1 }, timestamp: 2 });  // media starting
+    h.sig().push({ msg_type: 8, state: 4, reason: 6, timestamp: 3 });   // the meeting ended
+  });
+  const all = lines.join(' | ');
+  check('a stream state that is not the end is logged', /stream state 1/.test(all), all);
+  check('its reason comes with it', /stream state 1 reason 0/.test(all), all);
+  check('an event_update carries its CODE, not just its arrival', /event_update code 1/.test(all), all);
+  check('the ending still stops the session', /stream ended/.test(all), all);
+}
+
+console.log('\n=== a participant name NEVER reaches the log ===');
+{
+  // The event that names people is the one we act on (code 4 -> onJoined). Logging the code is
+  // the point; logging the array would put candidates' names and addresses in the cluster log.
+  const h = harness();
+  const lines = logged(() => {
+    connected(h);
+    h.sig().push({
+      msg_type: 6,
+      event: { event_code: 4, participants: [{ user_id: 9, user_name: 'Ismael Covarrubias' }] },
+      timestamp: 1,
+    });
+  });
+  const all = lines.join(' | ');
+  check('the code is logged', /event_update code 4/.test(all), all);
+  check('the NAME is not', /Ismael/.test(all) === false, all);
+}
+
 if (failed) { console.error(`\n❌ rtms-client: ${failed} check(s) FAILED.`); process.exit(1); }
 console.log('\n✅ rtms-client: the handshake runs in order, binary JSON parses, data_opt 2 is asked for, keep-alives answer per socket, and every refusal ends the session once.');

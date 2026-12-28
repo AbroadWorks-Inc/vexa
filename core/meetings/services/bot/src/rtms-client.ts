@@ -159,13 +159,23 @@ export function createRtmsClient(opts: RtmsClientOptions): { start(): void; stop
     }
     if (m.msg_type === EVENT_UPDATE) {
       const ev = m.event as { event_code?: number; participants?: unknown } | undefined;
+      // The CODE, never the participants: that array holds people's names, which do not belong
+      // in a log. The code alone separates a media start from a participant joining.
+      console.log(`[bot] zoom rtms: event_update code ${String(ev?.event_code ?? '')}`);
       if (ev?.event_code === EVENT_PARTICIPANT_JOINED && Array.isArray(ev.participants)) {
         opts.onJoined(ev.participants as Parameters<RtmsClientOptions['onJoined']>[0]);
       }
       return;
     }
-    if (m.msg_type === STREAM_STATE && m.state === STREAM_STATE_ENDED) {
-      stop(`stream ended: reason ${String(m.reason ?? '')}`.trim());
+    if (m.msg_type === STREAM_STATE) {
+      // EVERY state, not only the end. On 2026-12-24 a session that captured nothing received
+      // THREE of these where a working one received two, and the extra one's value was counted
+      // into the failure tally and then dropped -- so nothing said what Zoom reported before it
+      // ended.
+      console.log(`[bot] zoom rtms: stream state ${String(m.state ?? '')} reason ${String(m.reason ?? '')}`);
+      if (m.state === STREAM_STATE_ENDED) {
+        stop(`stream ended: reason ${String(m.reason ?? '')}`.trim());
+      }
     }
   };
 
